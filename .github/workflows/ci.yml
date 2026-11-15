@@ -19,9 +19,9 @@ jobs:
           toolchain: "1.90.0"
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --lib --bins --examples --all-features -- -D warnings
-      - run: cargo test --lib
-      - run: cargo test --all-features --lib
+      - run: cargo clippy --lib --bins --examples --tests --all-features -- -D warnings
+      - run: cargo test --lib --tests
+      - run: cargo test --all-features --lib --tests
       - run: cargo check --examples
 
   platform:

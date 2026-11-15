@@ -13,7 +13,7 @@ fn test_dining_philosophers_deadlock() {
 
     // Create the forks (shared resources)
     let forks: Vec<Arc<Mutex<String>>> = (0..num_philosophers)
-        .map(|i| Arc::new(Mutex::new(format!("Fork {}", i))))
+        .map(|i| Arc::new(Mutex::new(format!("Fork {i}"))))
         .collect();
 
     // Create philosophers (threads)
@@ -27,22 +27,22 @@ fn test_dining_philosophers_deadlock() {
         // Philosopher thread
         let handle = thread::spawn(move || {
             // Try to take the left fork first
-            println!("Philosopher {} is trying to take left fork", i);
+            println!("Philosopher {i} is trying to take left fork");
             let _left = left_fork.lock();
-            println!("Philosopher {} acquired left fork", i);
+            println!("Philosopher {i} acquired left fork");
 
             // Small delay to increase chance of deadlock
             thread::sleep(Duration::from_millis(100));
 
             // Then try to take the right fork
-            println!("Philosopher {} is trying to take right fork", i);
+            println!("Philosopher {i} is trying to take right fork");
             let _right = right_fork.lock();
-            println!("Philosopher {} acquired right fork and is eating", i);
+            println!("Philosopher {i} acquired right fork and is eating");
 
             // Eat for a while
             thread::sleep(Duration::from_millis(500));
 
-            println!("Philosopher {} is done eating", i);
+            println!("Philosopher {i} is done eating");
         });
 
         handles.push(handle);

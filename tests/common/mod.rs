@@ -1,6 +1,4 @@
-#[cfg(feature = "logging-and-visualization")]
-use deloxide::showcase_this;
-use deloxide::{DeadlockInfo, Deloxide};
+use deloxide::{DeadlockInfo, DeadlockSource, Deloxide};
 use std::sync::{Arc, Mutex as StdMutex, mpsc};
 use std::time::Duration;
 
@@ -20,16 +18,15 @@ pub fn start_detector() -> DetectorHarness {
     let flag = Arc::clone(&detected);
 
     let builder = Deloxide::new().callback(move |info| {
-        #[cfg(feature = "logging-and-visualization")]
-        {
-            let _ = showcase_this();
-        }
         *flag.lock().unwrap() = true;
         let _ = tx.send(info);
     });
 
+    #[cfg(feature = "lock-order-graph")]
+    let builder = builder.no_lock_order_checking();
+
     #[cfg(feature = "logging-and-visualization")]
-    let builder = builder.with_log("logs/deloxide_{timestamp}.log");
+    let builder = builder.no_logging();
 
     builder.start().expect("Failed to initialize detector");
 
@@ -40,6 +37,11 @@ pub fn start_detector() -> DetectorHarness {
 pub fn expect_deadlock(h: &DetectorHarness, timeout: Duration) -> DeadlockInfo {
     match h.rx.recv_timeout(timeout) {
         Ok(info) => {
+            assert_eq!(
+                info.source,
+                DeadlockSource::WaitForGraph,
+                "expected WaitForGraph active deadlock report"
+            );
             assert!(*h.detected.lock().unwrap(), "Deadlock flag should be set");
             info
         }

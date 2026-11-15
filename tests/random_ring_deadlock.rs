@@ -17,11 +17,11 @@ fn test_random_ring_deadlock() {
     // Pick a random ring size between 3 and 8
     let mut rng = rand::rng();
     let n = rng.random_range(3..=8);
-    println!("→ testing a ring of {} threads", n);
+    println!("→ testing a ring of {n} threads");
 
     // Build n locks in a ring
     let locks: Vec<_> = (0..n)
-        .map(|i| Arc::new(Mutex::new(format!("L{}", i))))
+        .map(|i| Arc::new(Mutex::new(format!("L{i}"))))
         .collect();
 
     // Counter to ensure all threads start together
