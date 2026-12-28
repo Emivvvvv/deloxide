@@ -1,8 +1,9 @@
 use crate::core::detector;
 use crate::core::locks::{NEXT_LOCK_ID, mutex::MutexGuard};
 use crate::core::types::{CondvarId, get_current_thread_id};
-use parking_lot::Condvar as ParkingLotCondvar;
+use parking_lot::{Condvar as ParkingLotCondvar, MutexGuard as ParkingLotMutexGuard};
 use std::ops::DerefMut;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -104,37 +105,7 @@ impl Condvar {
     /// // }
     /// ```
     pub fn wait<'a, T>(&self, guard: &mut MutexGuard<'a, T>) {
-        let thread_id = get_current_thread_id();
-        let mutex_id = guard.lock_id();
-        let _mutex_waiter = guard.register_condvar_waiter();
-
-        // 1. CLEAR OWNERSHIP (Fixes warning & Logic)
-        // We are about to sleep, so we logically release the atomic owner tracking
-        guard.clear_ownership();
-
-        // Report wait begin, this also releases the mutex in the detector
-        crate::core::detector::condvar::begin_wait(thread_id, self.id, mutex_id);
-
-        // Perform the actual wait operation
-        self.inner.wait(guard.inner_guard());
-
-        // 2. RESTORE OWNERSHIP (Fixes warning & Logic)
-        // We woke up and hold the lock again
-        guard.restore_ownership();
-
-        // Report mutex reacquisition (this logs MutexAcquired)
-        detector::mutex::complete_acquire(thread_id, mutex_id);
-        guard.mark_tracked_globally();
-
-        // Report wait end (clears cv_woken flag, which allows complete_acquire to work correctly)
-        crate::core::detector::condvar::end_wait(thread_id, self.id, mutex_id);
-
-        // Log condvar wait end AFTER mutex acquisition for logical ordering
-        crate::core::logger::log_interaction_event(
-            thread_id,
-            self.id,
-            crate::core::Events::CondvarWaitEnd,
-        );
+        self.wait_tracked(guard, |inner_guard| self.inner.wait(inner_guard));
     }
 
     /// Wait on this condition variable with a timeout
@@ -168,24 +139,46 @@ impl Condvar {
     /// }
     /// ```
     pub fn wait_timeout<'a, T>(&self, guard: &mut MutexGuard<'a, T>, timeout: Duration) -> bool {
+        self.wait_tracked(guard, |inner_guard| {
+            self.inner.wait_for(inner_guard, timeout).timed_out()
+        })
+    }
+
+    /// Run a parking_lot wait operation and keep the detector up to date
+    ///
+    /// # Arguments
+    /// * `guard` - The guard that is released while waiting
+    /// * `wait_fn` - The actual wait operation
+    fn wait_tracked<'a, T, R>(
+        &self,
+        guard: &mut MutexGuard<'a, T>,
+        wait_fn: impl FnOnce(&mut ParkingLotMutexGuard<'a, T>) -> R,
+    ) -> R {
         let thread_id = get_current_thread_id();
         let mutex_id = guard.lock_id();
         let _mutex_waiter = guard.register_condvar_waiter();
 
         // 1. CLEAR OWNERSHIP
+        // We are about to sleep, so we logically release the atomic owner tracking
         guard.clear_ownership();
 
-        crate::core::detector::condvar::begin_wait(thread_id, self.id, mutex_id);
+        // Report wait begin, this also releases the mutex in the detector
+        detector::condvar::begin_wait(thread_id, self.id, mutex_id);
 
-        let wait_result = self.inner.wait_for(guard.inner_guard(), timeout);
-        let timed_out = wait_result.timed_out();
+        // parking_lot panics if the condvar is used with two different mutexes.
+        // The mutex is still locked in that case, so restore our state first.
+        let result = catch_unwind(AssertUnwindSafe(|| wait_fn(guard.inner_guard())));
 
         // 2. RESTORE OWNERSHIP
+        // We woke up and hold the lock again
         guard.restore_ownership();
 
+        // Report mutex reacquisition (this logs MutexAcquired)
         detector::mutex::complete_acquire(thread_id, mutex_id);
         guard.mark_tracked_globally();
-        crate::core::detector::condvar::end_wait(thread_id, self.id, mutex_id);
+
+        // Report wait end (clears cv_woken flag)
+        detector::condvar::end_wait(thread_id, self.id, mutex_id);
 
         // Log condvar wait end AFTER mutex acquisition for logical ordering
         crate::core::logger::log_interaction_event(
@@ -194,7 +187,10 @@ impl Condvar {
             crate::core::Events::CondvarWaitEnd,
         );
 
-        timed_out
+        match result {
+            Ok(value) => value,
+            Err(payload) => resume_unwind(payload),
+        }
     }
 
     /// Blocks the current thread until the provided condition becomes false
