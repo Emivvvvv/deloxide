@@ -130,6 +130,8 @@ pub struct Detector {
     rwlock_readers: FxHashMap<LockId, FxHashMap<ThreadId, usize>>,
     /// Maps RwLock IDs to the current writer (if any)
     rwlock_writer: FxHashMap<LockId, ThreadId>,
+    /// RwLocks held by readers that block new readers because a writer is waiting
+    rwlock_blocked_by_queue: FxHashSet<LockId>,
     /// Maps condvar IDs to queues of waiting threads and their associated mutex IDs
     cv_waiters: FxHashMap<CondvarId, VecDeque<(ThreadId, LockId)>>,
     /// Maps threads to the condvar and mutex they're waiting on
@@ -166,6 +168,7 @@ impl Detector {
             mutex_owners: FxHashMap::default(),
             rwlock_readers: FxHashMap::default(),
             rwlock_writer: FxHashMap::default(),
+            rwlock_blocked_by_queue: FxHashSet::default(),
             cv_waiters: FxHashMap::default(),
             thread_wait_cv: FxHashMap::default(),
             cv_woken: FxHashSet::default(),

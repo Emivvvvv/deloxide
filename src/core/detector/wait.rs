@@ -181,6 +181,21 @@ impl Detector {
         })
     }
 
+    /// Get the threads waiting for write access to a lock
+    fn waiting_writers(&self, lock_id: LockId) -> Vec<ThreadId> {
+        self.lock_waiters
+            .get(&lock_id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|waiter| {
+                self.thread_waits_for
+                    .get(waiter)
+                    .is_some_and(|intent| intent.mode == WaitMode::RwWrite)
+            })
+            .collect()
+    }
+
     pub(crate) fn incompatible_owners(
         &self,
         waiting_thread: ThreadId,
@@ -193,12 +208,16 @@ impl Detector {
                 .copied()
                 .into_iter()
                 .collect(),
-            WaitMode::RwRead => self
-                .rwlock_writer
-                .get(&intent.lock_id)
-                .copied()
-                .into_iter()
-                .collect(),
+            WaitMode::RwRead => {
+                if let Some(writer) = self.rwlock_writer.get(&intent.lock_id).copied() {
+                    return vec![writer];
+                }
+                // No active writer, but a waiting one can block us too
+                if self.rwlock_blocked_by_queue.contains(&intent.lock_id) {
+                    return self.waiting_writers(intent.lock_id);
+                }
+                Vec::new()
+            }
             WaitMode::RwWrite => {
                 let mut owners: Vec<_> = self
                     .rwlock_readers
@@ -258,6 +277,20 @@ mod tests {
         owners.sort_unstable();
 
         assert_eq!(owners, vec![1, 3]);
+    }
+
+    #[test]
+    fn read_wait_resolves_waiting_writer_only_while_readers_hold_the_lock() {
+        let mut detector = Detector::new();
+        detector.complete_read(1, 10);
+        detector.register_wait(2, WaitIntent::new(10, WaitMode::RwWrite));
+        detector.rwlock_blocked_by_queue.insert(10);
+
+        let intent = WaitIntent::new(10, WaitMode::RwRead);
+        assert_eq!(detector.incompatible_owners(3, intent), vec![2]);
+
+        detector.release_read(1, 10);
+        assert!(detector.incompatible_owners(3, intent).is_empty());
     }
 
     #[test]

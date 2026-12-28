@@ -30,6 +30,7 @@ impl Detector {
         // Remove ownership (both read and write)
         self.rwlock_writer.remove(&lock_id);
         self.rwlock_readers.remove(&lock_id);
+        self.rwlock_blocked_by_queue.remove(&lock_id);
 
         // Remove from all held-lock sets
         for holds in self.thread_holds.values_mut() {
@@ -123,6 +124,8 @@ impl Detector {
             still_holds_read = readers.contains_key(&thread_id);
             if readers.is_empty() {
                 self.rwlock_readers.remove(&lock_id);
+                // The waiting writer gets the lock now
+                self.rwlock_blocked_by_queue.remove(&lock_id);
             }
         }
 
@@ -292,6 +295,10 @@ where
 
     if let Some(writer) = writer_hint() {
         detector.rwlock_writer.insert(lock_id, writer);
+    }
+    // Readers don't block each other, so there must be a writer waiting for them
+    if detector.rwlock_readers.contains_key(&lock_id) {
+        detector.rwlock_blocked_by_queue.insert(lock_id);
     }
     let cycle = detector.register_wait(thread_id, WaitIntent::new(lock_id, WaitMode::RwRead));
     let info = cycle.and_then(|cycle| detector.validated_deadlock_info(cycle));
