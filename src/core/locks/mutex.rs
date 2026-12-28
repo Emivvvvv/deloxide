@@ -1,7 +1,7 @@
 use crate::core::detector;
 use crate::core::locks::{
     NEXT_LOCK_ID,
-    contention::{ContentionState, SlowWaiter},
+    contention::{ContentionState, SlowWaiter, load_owner, wait_for_owner},
 };
 
 use crate::core::types::{LockId, ThreadId, get_current_thread_id};
@@ -184,13 +184,14 @@ impl<T> Mutex<T> {
 
         // Slow Path (Contention)
         let slow_waiter = self.state.contention.register();
+        let mut owner_hint = None;
         let (rechecked_guard, deadlock_info) = detector::mutex::acquire_slow_with_recheck(
             thread_id,
             self.id,
             || self.inner.try_lock(),
             || {
-                let owner = self.state.owner.load(Ordering::Acquire);
-                (owner != 0).then_some(owner as ThreadId)
+                owner_hint = load_owner(&self.state.owner);
+                owner_hint
             },
         );
 
@@ -208,6 +209,10 @@ impl<T> Mutex<T> {
                 state: &self.state,
                 tracked_globally: true,
             };
+        }
+
+        if owner_hint.is_none() && wait_for_owner(&self.state.owner) {
+            detector::recheck_wait(thread_id, || load_owner(&self.state.owner), || true);
         }
 
         let guard = self.inner.lock();

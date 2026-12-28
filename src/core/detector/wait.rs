@@ -1,4 +1,5 @@
 use crate::core::Detector;
+use crate::core::detector::{GLOBAL_DETECTOR, deadlock_handling};
 use crate::{LockId, ThreadId};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,6 +139,62 @@ impl Detector {
         detected_cycle
     }
 
+    /// Update the wait of a thread that is still blocked
+    ///
+    /// The owner may not be visible when the wait is registered, or readers can
+    /// become blocked by a waiting writer later. Only new dependencies are checked
+    /// so a deadlock reported by another thread is not reported again.
+    ///
+    /// # Arguments
+    /// * `thread_id` - ID of the blocked thread
+    /// * `owner` - Current owner of the lock (if visible)
+    /// * `still_blocked` - Whether the lock still can't be acquired
+    ///
+    /// # Returns
+    /// Deadlock information if one of the new dependencies completes a cycle
+    pub(crate) fn recheck_wait(
+        &mut self,
+        thread_id: ThreadId,
+        owner: Option<ThreadId>,
+        still_blocked: bool,
+    ) -> Option<crate::DeadlockInfo> {
+        let intent = self.thread_waits_for.get(&thread_id).copied()?;
+        if let Some(owner) = owner {
+            let owners = match intent.mode {
+                WaitMode::Mutex => &mut self.mutex_owners,
+                WaitMode::RwRead | WaitMode::RwWrite => &mut self.rwlock_writer,
+            };
+            owners.insert(intent.lock_id, owner);
+        }
+        if intent.mode == WaitMode::RwRead && still_blocked {
+            self.mark_blocked_by_queue(intent.lock_id);
+        }
+
+        let known = self.wait_for_graph.outgoing(thread_id);
+        let mut detected_cycle = None;
+        for owner in self.incompatible_owners(thread_id, intent) {
+            if !known.contains(&owner)
+                && let Some(cycle) = self.wait_for_graph.add_edge(thread_id, owner)
+            {
+                detected_cycle.get_or_insert(cycle);
+            }
+        }
+        self.validated_deadlock_info(detected_cycle?)
+    }
+
+    /// Mark a lock that can't be read although only readers hold it
+    ///
+    /// Readers don't block each other, so there must be a writer waiting for them.
+    ///
+    /// # Arguments
+    /// * `lock_id` - ID of the RwLock which rejected a reader
+    pub(crate) fn mark_blocked_by_queue(&mut self, lock_id: LockId) {
+        if self.rwlock_readers.contains_key(&lock_id) {
+            self.rwlock_writer.remove(&lock_id);
+            self.rwlock_blocked_by_queue.insert(lock_id);
+        }
+    }
+
     pub(crate) fn validate_wait_cycle(&self, cycle: &[ThreadId]) -> bool {
         !cycle.is_empty()
             && cycle.iter().enumerate().all(|(index, source)| {
@@ -240,6 +297,32 @@ impl Detector {
     }
 }
 
+/// Update the wait of a blocked thread with the global detector
+///
+/// # Arguments
+/// * `thread_id` - ID of the blocked thread
+/// * `owner_hint` - Function that returns the visible owner of the lock
+/// * `still_blocked` - Function that checks if the lock still can't be acquired
+///
+/// # Returns
+/// true if a deadlock is reported
+pub(crate) fn recheck_wait(
+    thread_id: ThreadId,
+    owner_hint: impl FnOnce() -> Option<ThreadId>,
+    still_blocked: impl FnOnce() -> bool,
+) -> bool {
+    let deadlock_info = {
+        let mut detector = GLOBAL_DETECTOR.lock();
+        detector.recheck_wait(thread_id, owner_hint(), still_blocked())
+    };
+
+    let is_deadlocked = deadlock_info.is_some();
+    if let Some(info) = deadlock_info {
+        deadlock_handling::process_deadlock(info);
+    }
+    is_deadlocked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +374,20 @@ mod tests {
 
         detector.release_read(1, 10);
         assert!(detector.incompatible_owners(3, intent).is_empty());
+    }
+
+    #[test]
+    fn recheck_reports_owner_that_becomes_visible_later() {
+        let mut detector = Detector::new();
+        detector.mutex_owners.insert(20, 1);
+        detector.register_wait(2, WaitIntent::new(20, WaitMode::Mutex));
+
+        // Owner of the first lock was not visible yet
+        detector.register_wait(1, WaitIntent::new(10, WaitMode::Mutex));
+        assert!(detector.recheck_wait(1, None, true).is_none());
+        assert!(detector.recheck_wait(1, Some(2), true).is_some());
+        // Other side of the deadlock has nothing new to report
+        assert!(detector.recheck_wait(2, Some(1), true).is_none());
     }
 
     #[test]

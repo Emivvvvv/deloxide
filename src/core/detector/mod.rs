@@ -5,7 +5,7 @@ pub mod rwlock;
 mod stress;
 pub mod thread;
 mod wait;
-pub(crate) use wait::{WaitIntent, WaitMode};
+pub(crate) use wait::{WaitIntent, WaitMode, recheck_wait};
 
 #[cfg(feature = "stress-test")]
 use crate::core::StressConfig;

@@ -296,10 +296,7 @@ where
     if let Some(writer) = writer_hint() {
         detector.rwlock_writer.insert(lock_id, writer);
     }
-    // Readers don't block each other, so there must be a writer waiting for them
-    if detector.rwlock_readers.contains_key(&lock_id) {
-        detector.rwlock_blocked_by_queue.insert(lock_id);
-    }
+    detector.mark_blocked_by_queue(lock_id);
     let cycle = detector.register_wait(thread_id, WaitIntent::new(lock_id, WaitMode::RwRead));
     let info = cycle.and_then(|cycle| detector.validated_deadlock_info(cycle));
     (None, info)

@@ -23,7 +23,10 @@
 //! ```
 
 use crate::core::detector;
-use crate::core::locks::{NEXT_LOCK_ID, contention::ContentionState};
+use crate::core::locks::{
+    NEXT_LOCK_ID,
+    contention::{ContentionState, load_owner, wait_for_owner},
+};
 
 use crate::core::types::{LockId, ThreadId, get_current_thread_id};
 #[cfg(feature = "logging-and-visualization")]
@@ -34,6 +37,11 @@ use parking_lot::{
 };
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+/// First and longest interval between the checks of a blocked reader
+const FIRST_READ_RECHECK: Duration = Duration::from_millis(10);
+const MAX_READ_RECHECK: Duration = Duration::from_secs(1);
 
 /// A wrapper around a reader-writer lock that tracks operations for deadlock detection
 ///
@@ -131,22 +139,27 @@ impl<T> RwLock<T> {
         }
 
         let slow_waiter = self.contention.register();
+        let mut owner_hint = None;
         let (rechecked_guard, deadlock_info) = detector::rwlock::acquire_read_slow_with_recheck(
             thread_id,
             self.id,
             || self.inner.try_read(),
             || {
-                let writer = self.writer_owner.load(Ordering::Acquire);
-                (writer != 0).then_some(writer as ThreadId)
+                owner_hint = load_owner(&self.writer_owner);
+                owner_hint
             },
         );
+        let mut is_deadlocked = deadlock_info.is_some();
         if let Some(info) = deadlock_info {
             detector::deadlock_handling::process_deadlock(info);
         }
         let guard = if let Some(guard) = rechecked_guard {
             guard
         } else {
-            let guard = self.inner.read();
+            if owner_hint.is_none() && wait_for_owner(&self.writer_owner) {
+                is_deadlocked |= self.recheck_read(thread_id);
+            }
+            let guard = self.block_on_read(thread_id, is_deadlocked);
             detector::rwlock::complete_read(thread_id, self.id);
             guard
         };
@@ -157,6 +170,36 @@ impl<T> RwLock<T> {
             lock_id: self.id,
             guard,
         }
+    }
+
+    /// Block until the read lock is acquired
+    ///
+    /// A waiting writer can block us without being the owner and nobody tells us
+    /// when that happens. So we check it ourselves, less often as we wait longer.
+    /// We stop checking after a deadlock is reported.
+    fn block_on_read(
+        &self,
+        thread_id: ThreadId,
+        mut is_deadlocked: bool,
+    ) -> ParkingLotReadGuard<'_, T> {
+        let mut interval = FIRST_READ_RECHECK;
+        while !is_deadlocked {
+            if let Some(guard) = self.inner.try_read_for(interval) {
+                return guard;
+            }
+            is_deadlocked = self.recheck_read(thread_id);
+            interval = (interval * 2).min(MAX_READ_RECHECK);
+        }
+        self.inner.read()
+    }
+
+    /// Update the detector about what blocks our read
+    fn recheck_read(&self, thread_id: ThreadId) -> bool {
+        detector::recheck_wait(
+            thread_id,
+            || load_owner(&self.writer_owner),
+            || self.inner.try_read().is_none(),
+        )
     }
 
     /// Acquire an exclusive (write) lock, tracking the attempt and acquisition
@@ -206,13 +249,14 @@ impl<T> RwLock<T> {
         }
 
         let slow_waiter = self.contention.register();
+        let mut owner_hint = None;
         let (rechecked_guard, deadlocks) = detector::rwlock::acquire_write_slow_with_recheck(
             thread_id,
             self.id,
             || self.inner.try_write(),
             || {
-                let writer = self.writer_owner.load(Ordering::Acquire);
-                (writer != 0).then_some(writer as ThreadId)
+                owner_hint = load_owner(&self.writer_owner);
+                owner_hint
             },
         );
 
@@ -231,6 +275,10 @@ impl<T> RwLock<T> {
                 tracked_globally: true,
                 contention: &self.contention,
             };
+        }
+
+        if owner_hint.is_none() && wait_for_owner(&self.writer_owner) {
+            detector::recheck_wait(thread_id, || load_owner(&self.writer_owner), || true);
         }
 
         let guard = self.inner.write();

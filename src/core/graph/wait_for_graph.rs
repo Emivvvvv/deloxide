@@ -91,7 +91,6 @@ impl WaitForGraph {
         None
     }
 
-    #[cfg(test)]
     pub(crate) fn outgoing(&self, thread_id: ThreadId) -> Vec<ThreadId> {
         let mut result: Vec<_> = self
             .edges
