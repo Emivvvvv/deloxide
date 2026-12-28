@@ -101,8 +101,8 @@ let _ = (gentle, aggressive); // call start() in the isolated test process
 4. Have the parent classify every launched attempt before calculating a **manifestation rate**. Count an active `WaitForGraph` callback received before the deadline as a detection. Count a child that exits without that callback, and a timeout with no such callback, as no active detection. The rate is `active detections / all attempts classified as detection or no detection`; exclude only harness infrastructure failures, and report those failures separately with the launched-attempt count. A potential `LockOrderViolation` callback is not an active detection.
 5. Save the test-case seed, scheduler/input seed, attempt number, platform, feature set, and complete `StressConfig`. Deloxide currently draws stress randomness from its runtime RNG and exposes no seed-setting API, so record and control the surrounding harness seed when replayability matters.
 
-The revalidated results chart is useful for comparing configurations, but it is not a promise that a particular machine or run will find the same defect:
+In the Deloxide article, component stress made 99.6% of the tested deadlocks happen. See
+the [results for each scenario](../production/performance.md#finding-deadlocks-with-stress-testing).
+Your program can behave differently.
 
-![Manifestation-rate chart](../assets/manifestation-rate.svg)
-
-Use it to choose a budget for reproduction, then validate a fix with deterministic synchronization and normal tests. Stress may turn a potential [`LockOrderViolation`](lock-order.md) into an active `WaitForGraph` report, but failure to do so only means the tested schedules did not manifest the cycle.
+Validate a fix with deterministic synchronization and normal tests. Stress may turn a potential [`LockOrderViolation`](lock-order.md) into an active `WaitForGraph` report, but failure to do so only means the tested schedules did not manifest the cycle.

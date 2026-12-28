@@ -73,23 +73,18 @@ There is no public process reset/shutdown lifecycle for initialization. Plan the
 detector as process-lifetime state and destroy C primitives only after their users
 have stopped.
 
-## Compatibility and supported surfaces
+## Supported platforms
 
-Rust CI runs library tests on Ubuntu, macOS, and Windows, and checks the default,
-each individual optional feature, and the all-feature build on Ubuntu. It does
-not run every pairwise combination. The C smoke job currently builds and runs
-`c_examples/basic_mutex.c` on Ubuntu, using the static library and
-`-pthread -ldl -lm`. The release workflow validates and publishes the Rust crate;
-it does not
-produce prebuilt C libraries for these platforms. Build the C library from
-source. C smoke execution currently runs only on Ubuntu. The POSIX tracked-thread
-helpers require `pthread`; Windows consumers
-use the manual registration pattern in the [C Guide](c-guide.md#tracked-threads).
+The Rust crate is tested on Linux, macOS and Windows. The C interface is tested on Linux.
 
-Rust is the primary, fully configured interface. C exposes the tracked primitive
-lifecycle, callbacks, thread registration, optional logging calls, and stress
-controls documented in the [header](https://github.com/Emivvvvv/deloxide/blob/main/include/deloxide.h);
-its current initialization path does not expose optional lock-order checking.
+There are no prebuilt C libraries, so build the C library from source. The POSIX
+tracked-thread helpers require `pthread`. On Windows, register threads manually as shown
+in the [C guide](c-guide.md#tracked-threads).
+
+Rust has every feature. C has the tracked primitives, callbacks, thread registration,
+logging and stress controls documented in the
+[header](https://github.com/Emivvvvv/deloxide/blob/main/include/deloxide.h), but not
+lock-order checking.
 
 ## Logs and visualization
 
@@ -106,8 +101,6 @@ is supporting incident evidence.
 - [Rust API on docs.rs](https://docs.rs/deloxide/1.2.0/deloxide/)
 - [Public C header](https://github.com/Emivvvvv/deloxide/blob/main/include/deloxide.h)
 - [Source repository and issues](https://github.com/Emivvvvv/deloxide)
-- [Focused microbenchmark methodology](https://github.com/Emivvvvv/deloxide/blob/main/docs/performance/microbench-methodology.md)
-- [Release-candidate evaluation record](https://github.com/Emivvvvv/deloxide/blob/main/docs/performance/evaluation-2026-07-29.md)
 - [Releases](https://github.com/Emivvvvv/deloxide/releases)
 - [Changelog](https://github.com/Emivvvvv/deloxide/blob/main/CHANGELOG.md)
 - [Contributing guide](https://github.com/Emivvvvv/deloxide/blob/main/CONTRIBUTING.md)
@@ -121,6 +114,4 @@ is supporting incident evidence.
 | Lock timeout/watchdog | Elapsed time or lack of progress | A symptom requiring application-specific attribution. |
 | Static lock-order review | Code/control-flow analysis | A design-time risk, subject to analysis coverage and runtime paths. |
 
-These approaches answer different questions. Choose the one that matches the
-evidence needed, and do not convert their different detection models into a
-universal performance or correctness ranking.
+These approaches answer different questions. Choose the one that fits your problem.

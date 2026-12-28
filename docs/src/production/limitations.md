@@ -1,111 +1,74 @@
-# Understand Coverage and Limitations
+# Coverage and Limitations
 
-Deloxide reports what its wrappers can observe. It is designed to distinguish
-stronger active wait evidence from earlier, potential ordering evidence; it is
-not a general progress, race, or distributed-deadlock monitor.
+Deloxide finds deadlocks between the locks it tracks. This page explains what it can
+see, what it can't see, and how to read its reports.
 
-## Two report sources, two confidence levels
+## Two kinds of reports
 
-`DeadlockSource::WaitForGraph` is an **active, validated wait-for cycle**. Before
-dispatch, the detector checks every candidate edge against a current mode-aware
-wait intent and current incompatible owners. If an edge is stale, it repairs the
-affected waiters and validates any replacement candidate before creating the
-report. For supported, tracked primitives represented in that detector state,
-this is the incident-grade evidence to preserve and investigate.
+`DeadlockSource::WaitForGraph` is an **active deadlock**. The threads in the report are
+blocked and wait for each other. Before sending the report, Deloxide checks every wait
+in the cycle again with the current lock owners.
 
-`DeadlockSource::LockOrderViolation` comes from the optional historical
-lock-order graph. It says observed acquisitions formed a `Lock -> Lock` order
-cycle; it does not say threads are blocked at report time and does not pass
-through the active wait-cycle validation path. Treat it as a potential risk:
-inspect whether the same lock instances and paths can overlap, then reproduce
-under a feasible schedule. [Read a Deadlock Report](../diagnosis/reports.md)
-gives the response procedure for both sources.
+`DeadlockSource::LockOrderViolation` is a **possible deadlock**. It comes from the
+optional lock-order graph and means that locks were taken in a conflicting order at
+some point. No thread has to be blocked. Check if those paths can run at the same time.
 
-## Coverage starts at the wrapper boundary
+[Reading a report](../diagnosis/reports.md) explains what to do with each of them.
 
-Deloxide follows synchronization performed through its `Mutex`, `RwLock`, and
-`Condvar` wrappers, including the C API that reaches those wrappers. Ordinary
-threads can still produce supported lock events when they use a Deloxide lock,
-but tracked `deloxide::thread` entry points add spawn/exit registration and
-parent/child logging context.
+## Only Deloxide locks are tracked
 
-The detector cannot construct dependencies that never enter those wrappers. This
-includes raw `std::sync` and `parking_lot` locks, third-party primitives, custom
-atomics or spin locks, I/O waits, channels, processes, and remote resources. A
-deadlock that crosses one of those boundaries may be partial or absent from the
-wait-for graph. Keep a coverage inventory and use other observability for the
-untracked portions; [Operate Deloxide in Production](operations.md) has a rollout
-checklist.
+Deloxide tracks its own `Mutex`, `RwLock` and `Condvar`, from Rust or C. You can use them
+in any thread. Threads created with `deloxide::thread` also add spawn and exit events
+to the log.
 
-## RwLock and Condvar semantics matter
+Deloxide can't see:
 
-Several threads may hold a shared `RwLock` read lock at once. Shared readers are
-not mutually exclusive, so they are excluded from the common-lock proof used by
-active-cycle validation. A read wait conflicts with the current writer,
-or with the waiting writers if readers hold the lock; a write
-wait can conflict with a writer or each counted reader. A thread performing a
-blocking read-to-write upgrade remains an incompatible reader and can form a
-validated self-cycle. There is no implicit upgrade operation.
+- `std::sync` and `parking_lot` locks used directly;
+- locks of other libraries, and custom spin locks;
+- channels, I/O and `join`; and
+- other processes and remote services.
 
-`Condvar::wait` tracks the release, wait, and physical reacquisition of its
-Deloxide `Mutex`. Notification does not make the notifying thread a synthetic
-mutex owner. A waiter needs its mutex back before it can continue, whether it
-wakes up by a notification or a timeout. When the owner of that mutex blocks, the
-waiter is treated as waiting for it, even if it is still asleep. See [Tracked
-Primitive Semantics](../internals/primitives.md) for the details.
+A deadlock that includes one of these may not be reported. Use Deloxide locks for every
+lock that can be part of the problem.
 
-## No report is not a proof
+## RwLock
 
-There is no known supported lock operation whose deadlock is always missed.
-Random programs in the test suite must either finish or be reported. Still, a
-missing `WaitForGraph` report does not prove progress or exclude a tracked
-deadlock. Use an independent watchdog and thread stacks when an application remains
-blocked; keep potential order warnings separate from active-cycle evidence.
+Many threads can hold a read lock at the same time, and they don't block each other. A
+write waits for the current writer and for all readers.
 
-A read can be blocked by a writer that is itself still waiting. Nothing notifies
-the detector when that happens, so a blocked reader checks its own wait after 10 ms,
-and then less often, up to once per second. A deadlock like this can be reported
-later than the others.
+A read waits for the current writer. It can also be blocked by a writer that is still
+waiting. Nothing notifies the detector when that happens, so a blocked reader checks its
+own wait after 10 ms, and then less often, up to once per second. A deadlock like this can
+be reported later than the others.
 
-## Timing, validation, and snapshot boundaries
+A thread that calls `write()` while it holds a read guard of the same lock blocks itself.
+This is reported as a deadlock with one thread. There is no upgrade operation.
 
-The detector dispatches a report after validation and outside its detector mutex.
-The timestamp records observation, not necessarily when the application first
-stopped making progress. Callbacks are serialized on a dispatcher thread; a slow
-callback can delay later notifications, and process termination can occur before
-a callback, log write, or supervisor action completes. Use a bounded handoff and
-capture incident context separately.
+## Condvar
 
-Validation protects against several stale-edge shapes: a wait retains its stable
-lock-and-mode intent, affected edges are refreshed on ownership handoff, every
-candidate edge is re-resolved against current incompatible owners, and graph
-maintenance continues beyond the first candidate across affected owners and
-waiters. Those controls reject a sampled cycle whose dependency no longer holds;
-they do not establish a universal false-positive absence claim. The full protocol
-and its known scope are in [Validate Active Cycles](../internals/validation.md).
+A thread that waits on a `Condvar` needs its `Mutex` back before it can continue. If the
+owner of that `Mutex` blocks, Deloxide counts the sleeping thread as waiting for it, even
+before a notification or a timeout.
 
-There remains a formal snapshot boundary. Per-lock owner hints and slow-waiter
-state use separate atomics, rather than one packed owner/contention state, so the
-implementation does not provide a single linearizable owner/waiter snapshot. The
-detector-held physical recheck, owner publication, and affected-waiter repair
-closed the reproduced stale-handoff failures, but the [correctness hardening
-report](https://github.com/Emivvvvv/deloxide/blob/main/docs/correctness-hardening-report.md) retains packed state as deferred
-work. Acquisition generations are also not used; a release and later
-reacquisition by the same thread can be ABA-shaped from the detector's point of
-view even though no deterministic failure requiring generations was reproduced.
+A `Condvar` that nobody notifies is not reported, because no thread holds what the waiter
+needs. See [Tracked primitive semantics](../internals/primitives.md) for the details.
 
-## Non-goals
+## If there is no report
 
-Deloxide does not aim to:
+A missing report doesn't mean that your program can't deadlock. The deadlock may not have
+happened in that run, or it may include something that Deloxide can't see. If a program
+hangs without a report, look at its thread stacks and check for untracked locks. A
+[watchdog](../diagnosis/troubleshooting.md) helps to notice such hangs.
 
-- prove the absence of deadlocks in an arbitrary process or deployment;
-- detect general data races, atomic-ordering bugs, starvation, livelock, or every
-  form of application hang;
-- infer dependencies through untracked locks, channels, filesystem or network
-  I/O, processes, or remote services;
-- turn a historical lock-order cycle into proof of an active outage; or
-- provide distributed deadlock detection across process or machine boundaries.
+## When reports arrive
 
-Use active WFG reports as scoped evidence for the tracked graph, treat order
-reports as hypotheses to test, and keep the synchronization and operational
-boundaries visible in incident reviews.
+Callbacks run one after another on their own thread. A slow callback delays the next
+report. If the process exits first, a callback or a log write may not finish, so keep the
+callback short and call `flush_logs` before exiting.
+
+## What Deloxide doesn't do
+
+- It doesn't prove that a program has no deadlocks.
+- It doesn't find data races, starvation or livelocks.
+- It doesn't find deadlocks between processes or machines.
+- It doesn't resolve a deadlock. It reports it, and your callback decides what to do.

@@ -87,25 +87,14 @@ notify event; it is never guessed to own the mutex. After physical reacquisition
 the waiting thread publishes itself and completes normal Mutex ownership before
 Condvar cleanup.
 
-## What validation does not prove
+## Limits of validation
 
-Validation is serialized with other detector mutations, but it does not freeze
-the physical primitives. It checks the detector's current mode-aware ownership,
-which is kept close to physical state by owner publication, slow-waiter
-observation, and the detector-held recheck. It does not perform a new physical
-lock probe for every edge during validation.
+The owner and the slow-waiter count of a lock are separate atomics, so the detector can't
+read both in one step. It reads the owners again before a report instead. Threads in a
+real deadlock are blocked, so their locks can't change during this check.
 
-Owner and contention state are separate atomics, so there is no single
-linearizable owner/waiter snapshot. The detector also has no acquisition
-generation. A release and later reacquisition by the same thread can therefore
-look like the same current owner, an ABA-shaped limitation, even though complete
-current-owner validation has no reproduced deterministic failure requiring
-generations. Packed state and generations remain deferred, not silently assumed.
-
-Untracked synchronization, raw `parking_lot` or standard-library primitives, and
-threads that bypass Deloxide are outside this evidence. Thread-exit cleanup
-removes WFG adjacency but intentionally retains some Condvar and wait mappings;
-process-wide state is not a transactional trace of every lifetime event.
+Locks and threads that don't use Deloxide are not part of the validation. See
+[Coverage and limitations](../production/limitations.md).
 
 ## Keep lock-order certainty separate
 
@@ -120,23 +109,15 @@ Use that distinction when responding: preserve a WFG report as active evidence;
 triage a lock-order cycle as a development warning that still needs a feasible
 concurrent schedule.
 
-## Regression test boundaries
+## How this is tested
 
-The shared active-detection harness requires `DeadlockSource::WaitForGraph`;
-receiving a historical order warning cannot satisfy its positive tests. It
-disables runtime lock-order checking and logging, including in an all-feature
-build, to test active detection independently. Dedicated tests must exercise
-predictive analysis, logging, and their interaction with active detection; an
-all-feature build by itself does not establish those runtime interactions.
-
-Deadlock-free controls check bounded worker completion as well as the absence
-of a report. Reader controls coordinate ownership through channels rather than
-assuming a scheduling delay proves acquisition. Condvar controls coordinate
-notifications while the predicate remains false and require the waiting worker
-to complete after it becomes true. Test callbacks do not launch the visualizer.
+Tests for active deadlocks only accept a `WaitForGraph` report. Programs without a
+deadlock must finish and must not produce a report.
 
 `tests/random_programs.rs` runs small random programs with fixed seeds. Every
 program must either finish or be reported as an active deadlock, but not both.
+`tests/contention_no_deadlock.rs` checks for false reports when many threads use the
+same locks.
 
-CI runs library and integration tests for every feature combination on Linux, and
-for the default and all-feature builds on macOS and Windows.
+CI runs the tests for every feature combination on Linux, and for the default and
+all-feature builds on macOS and Windows.

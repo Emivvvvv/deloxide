@@ -24,9 +24,8 @@ the triage distinction.
    lock behavior and service latency stay within the application's budget.
 3. **Benchmark representative work before broad rollout.** Include production
    contention shapes, RwLock reader/writer ratios, request concurrency, CPU
-   limits, and the exact Cargo feature set. The focused figures in
-   [Measure Performance](performance.md) are a starting point, not capacity
-   planning for another workload or machine.
+   limits, and the exact Cargo feature set. The numbers in
+   [Performance and benchmarks](performance.md) are only a starting point.
 4. **Add optional features one at a time.** Enable logging for a controlled
    incident capture, lock-order analysis in development or CI, and stress modes
    for focused reproductions. Measure each addition separately and again in the
@@ -93,12 +92,9 @@ concurrent process paths unique. Apply permissions, encryption, storage limits,
 retention, and access review as you would to any incident record. Do not let
 multiple processes reuse one filename.
 
-The current optional logger has an **unbounded ordinary-event queue**. The
-[correctness hardening report](https://github.com/Emivvvvv/deloxide/blob/main/docs/correctness-hardening-report.md) records
-that choosing a bounded drop, block, or coalescing policy still needs a separate
-saturation design and test. Accordingly, treat logging as incident evidence with
-memory and I/O capacity to monitor, rather than as a lossless audit trail with a
-fixed resource bound.
+The log queue has **no size limit**. If your program creates events faster than they can
+be written to the disk, memory use grows. Watch the memory and the log size when you
+enable logging under heavy load.
 
 Call `flush_logs` before a normal exit, otherwise the last records can be lost.
 
@@ -142,8 +138,7 @@ or logger, and has feature-specific side effects.
 - [ ] A representative benchmark covers the deployed features, contention
       pattern, resource limits, and roll-back threshold.
 - [ ] Logging paths are unique per process/incident, writable, access-controlled,
-      retained for an agreed period, and sized with the unbounded queue caveat in
-      mind.
+      retained for an agreed period, and have enough disk space.
 - [ ] The visualization export/privacy review is part of the incident procedure.
 - [ ] Lock-order and stress features are enabled only in the environments where
       their historical-analysis or schedule-perturbation costs are intended.

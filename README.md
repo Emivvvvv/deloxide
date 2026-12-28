@@ -144,7 +144,7 @@ With component-based stress testing, 99.6% of the latent deadlocks showed up in
 the study, compared to 62.5% for the baseline.
 
 The [performance chapter](https://emivvvvv.github.io/deloxide/production/performance.html)
-has the full tables and the later focused measurements.
+has the full tables.
 
 ## Features and modes
 

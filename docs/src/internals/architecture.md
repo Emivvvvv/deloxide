@@ -17,8 +17,8 @@ a default-feature build.
 | Boundary | Current responsibility | Source |
 | --- | --- | --- |
 | Rust wrappers and C entry points | Reach the tracked `Mutex`, `RwLock`, and `Condvar` wrappers and their physical `parking_lot` objects. | `src/core/locks/` |
-| Per-lock metadata | Publish a Mutex owner or RwLock writer hint and count blocking slow-path activity. | `src/core/locks/mutex.rs`, `rwlock.rs`, and `contention.rs` |
-| Global detector | Serialize ownership maps, counted readers, mode-aware wait intents, reverse waiter lookup, and graph repair behind one detector mutex. | `src/core/detector/mod.rs` and `wait.rs` |
+| Per-lock metadata | Publish a Mutex owner or RwLock writer hint, list the readers of an RwLock, and count blocking slow-path activity. | `src/core/locks/mutex.rs`, `rwlock.rs`, and `contention.rs` |
+| Global detector | Serialize ownership maps, readers of contended locks, mode-aware wait intents, reverse waiter lookup, and graph repair behind one detector mutex. | `src/core/detector/mod.rs` and `wait.rs` |
 | Direct wait-for graph | Store `Thread -> Thread` adjacency and search for a path that a new dependency would close into a cycle. | `src/core/graph/wait_for_graph.rs` |
 | Report boundary | Validate active evidence, then send `DeadlockInfo` to a dedicated callback thread outside the detector lock. | `src/core/detector/deadlock_handling.rs` and `mod.rs` |
 
@@ -47,11 +47,10 @@ Successful nonblocking `try_lock` and `try_write` use the same publication rule.
 Logging, when compiled and initialized, can record an eligible fast operation
 without turning it into wait-for graph work.
 
-RwLock reads deliberately use a different path. Even an uncontended read calls
-the detector while attempting the physical read because the detector must count
-every live reader by thread. A future writer depends on all of those reader
-identities. “Uncontended fast path” therefore means detector-bypassing Mutex and
-RwLock write operations, not every tracked operation.
+RwLock reads use a different path because a future writer depends on every reader.
+Each RwLock keeps its own list of the threads that hold a read guard. A read adds its
+thread to this list and removes it on release. It uses the global detector only when a
+slow waiter is visible or the `lock-order-graph` feature is compiled.
 
 ## The contention handshake
 
@@ -74,29 +73,23 @@ token across physical release, sleep, and possible reacquisition, so a fast owne
 during that interval publishes the owner that really acquired the mutex.
 Notification never substitutes the notifier as an owner.
 
-This handshake narrows the interval between failed physical acquisition and
-dependency registration. It is not a claim that the owner atomic and slow-waiter
-atomic form one linearizable snapshot; they are separate atomic values. The
-current implementation relies on the detector-held physical recheck, ownership
-publication, and affected-waiter repair. Packing owner and contention into one
-state word remains deferred.
+The owner and the slow-waiter count are separate atomics, so an owner can change while a
+waiter registers. The recheck, the ownership publication and the waiter repair handle this,
+and the detector reads the owners again before it reports a deadlock.
 
 ## Ownership publication and repair
 
 Completing a contended Mutex or RwLock write updates detector ownership, clears the
 acquiring thread's intent, and refreshes waiters affected by that lock. Mutex
 release performs a full affected-waiter refresh after removing its owner. RwLock
-transitions are mode-specific: successful detector-mediated reads add or increment
-the reader count, successful nonblocking reads refresh existing lock waiters, and
-final reader or writer release removes the corresponding stale owner edges.
+transitions are mode-specific: a successful read refreshes the waiters of the lock if
+there are any, and the final read release or a write release removes the edges to that
+owner.
 
 Refresh uses the stable wait intent rather than trusting an older sampled target.
 If lock L transfers from T1 to T3 while T2 is still waiting, the derived edge can
 change from `T2 -> T1` to `T2 -> T3`. Maintenance continues across all owners and
-all indexed waiters even after it retains the first candidate cycle. Current
-source does not call one universal “refresh everything” operation on every RwLock
-transition, so the guarantee should be understood through these concrete paths,
-not as an idealized atomic graph snapshot.
+all indexed waiters even after it finds the first candidate cycle.
 
 ## Optional work is genuinely optional
 
@@ -115,11 +108,11 @@ The callback dispatcher is part of the active detector, not a logging feature.
 Validated evidence is queued after the detector mutex is released; a panic from
 one callback invocation is contained so the dispatcher can process later reports.
 
-## Cost model, without universal promises
+## Cost model
 
 An eligible uncontended Mutex or RwLock write performs a physical try operation,
 owner publication, and contention observations: expected constant local work.
-RwLock reads also serialize briefly on the detector and update hash maps. Physical
+An uncontended RwLock read updates the reader list of its lock. Physical
 parking and scheduler behavior remain costs of `parking_lot` and the operating
 system, not costs this model bounds.
 

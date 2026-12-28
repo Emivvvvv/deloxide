@@ -38,8 +38,7 @@ Deloxide is designed to remain useful through the whole investigation:
    application.
 
 The Optimistic Fast Path keeps eligible uncontended Mutex and exclusive RwLock
-operations away from global graph work. The broader evaluation, methodology, and
-comparisons are described in the
+operations away from global graph work. The evaluation and comparisons are in the
 [Deloxide journal article](https://doi.org/10.1016/j.infsof.2026.108343)
 and the [performance chapter](production/performance.md).
 

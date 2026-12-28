@@ -121,11 +121,6 @@ The physical `parking_lot` guard still supplies synchronization for application
 data. Do not infer that Deloxide's atomics extend the protected critical section
 or make an untracked access safe.
 
-The owner and slow-waiter fields remain separate. A packed owner/contention word
-could provide a stronger single-state transition, but it would change the hottest
-exclusive path and needs dedicated concurrency and performance evaluation. It is
-explicitly deferred.
-
 ## Operation-shaped costs
 
 | Operation shape | Detector work |
