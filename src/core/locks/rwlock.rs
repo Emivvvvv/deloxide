@@ -25,7 +25,7 @@
 use crate::core::detector;
 use crate::core::locks::{
     NEXT_LOCK_ID,
-    contention::{ActiveReaders, ContentionState, is_owner_changed, load_owner},
+    contention::{ActiveReaders, ContentionState, is_owner_changed, load_owner, try_with_spin},
 };
 
 use crate::core::stress::ReleaseYield;
@@ -146,7 +146,9 @@ impl<T> RwLock<T> {
         #[cfg(feature = "lock-order-graph")]
         detector::rwlock::check_read_order(thread_id, self.id);
 
-        if let Some(guard) = self.try_acquire_read(thread_id) {
+        if let Some(guard) =
+            self.try_acquire_read(thread_id, || try_with_spin(|| self.inner.try_read()))
+        {
             return guard;
         }
 
@@ -193,13 +195,21 @@ impl<T> RwLock<T> {
     /// Try to take the read lock and add us to its readers
     ///
     /// The detector is only used when somebody waits for this lock.
-    fn try_acquire_read(&self, thread_id: ThreadId) -> Option<RwLockReadGuard<'_, T>> {
+    ///
+    /// # Arguments
+    /// * `thread_id` - ID of the thread attempting to acquire the read lock
+    /// * `try_read` - Function that tries to acquire the physical lock
+    fn try_acquire_read<'a>(
+        &'a self,
+        thread_id: ThreadId,
+        try_read: impl FnOnce() -> Option<ParkingLotReadGuard<'a, T>>,
+    ) -> Option<RwLockReadGuard<'a, T>> {
         #[cfg(feature = "logging-and-visualization")]
         if logger::LOGGING_ENABLED.load(Ordering::Relaxed) {
             logger::log_interaction_event(thread_id, self.id, Events::RwReadAttempt);
         }
 
-        let guard = self.inner.try_read()?;
+        let guard = try_read()?;
         let reader_slot = self.readers.add(thread_id);
         let tracked_globally = cfg!(feature = "lock-order-graph") || self.contention.has_waiters();
 
@@ -280,7 +290,7 @@ impl<T> RwLock<T> {
 
         // Optimistic Fast Path (Writer) - Disabled during stress testing
         #[cfg(not(feature = "stress-test"))]
-        if let Some(guard) = self.inner.try_write() {
+        if let Some(guard) = try_with_spin(|| self.inner.try_write()) {
             self.writer_owner.store(tid_usize, Ordering::Release);
             let tracked_globally =
                 cfg!(feature = "lock-order-graph") || self.contention.has_waiters();
@@ -374,7 +384,7 @@ impl<T> RwLock<T> {
 
     /// Try to acquire a shared (read) lock, tracking the attempt
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
-        self.try_acquire_read(get_current_thread_id())
+        self.try_acquire_read(get_current_thread_id(), || self.inner.try_read())
     }
 
     /// Try to acquire an exclusive (write) lock, tracking the attempt

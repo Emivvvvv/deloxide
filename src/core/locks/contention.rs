@@ -5,6 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// How many times a waiter looks for the owner before it blocks
 const OWNER_CHECKS: usize = 3;
 
+/// How many times a blocking operation tries again before it uses the detector
+const SPIN_ATTEMPTS: u32 = 10;
+/// The first attempts only pause the CPU, the others let another thread run
+const PAUSE_ATTEMPTS: u32 = 3;
+
 pub(crate) struct ContentionState {
     slow_waiters: AtomicUsize,
 }
@@ -33,6 +38,32 @@ impl ContentionState {
     pub(crate) fn waiter_count(&self) -> usize {
         self.slow_waiters.load(Ordering::Acquire)
     }
+}
+
+/// Try to acquire a lock, wait a little if it is not free
+///
+/// Most locks are held for a short time. Trying again is much cheaper than
+/// registering a wait in the detector. Only blocking operations should use this.
+///
+/// # Arguments
+/// * `try_acquire` - Function that tries to acquire the physical lock
+#[inline]
+pub(crate) fn try_with_spin<T>(try_acquire: impl Fn() -> Option<T>) -> Option<T> {
+    try_acquire().or_else(|| spin(try_acquire))
+}
+
+#[cold]
+fn spin<T>(try_acquire: impl Fn() -> Option<T>) -> Option<T> {
+    (1..=SPIN_ATTEMPTS).find_map(|attempt| {
+        if attempt <= PAUSE_ATTEMPTS {
+            for _ in 0..1 << attempt {
+                std::hint::spin_loop();
+            }
+        } else {
+            std::thread::yield_now();
+        }
+        try_acquire()
+    })
 }
 
 /// How many readers of a lock can be tracked without a mutex
@@ -184,5 +215,24 @@ mod tests {
             readers.remove(thread_id, slot);
         }
         assert!(readers.to_vec().is_empty());
+    }
+
+    #[test]
+    fn spin_stops_when_lock_is_acquired_or_attempts_are_over() {
+        let attempts = std::cell::Cell::new(0);
+        let acquire_at = |target| {
+            attempts.set(0);
+            try_with_spin(|| {
+                attempts.set(attempts.get() + 1);
+                (attempts.get() == target).then_some(())
+            })
+        };
+
+        assert!(acquire_at(1).is_some());
+        assert_eq!(attempts.get(), 1);
+        assert!(acquire_at(5).is_some());
+        assert_eq!(attempts.get(), 5);
+        assert!(acquire_at(u32::MAX).is_none());
+        assert_eq!(attempts.get(), SPIN_ATTEMPTS + 1);
     }
 }

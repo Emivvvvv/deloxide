@@ -4,6 +4,8 @@ use crate::core::locks::{
     contention::{ContentionState, SlowWaiter, is_owner_changed, load_owner},
 };
 
+#[cfg(not(feature = "stress-test"))]
+use crate::core::locks::contention::try_with_spin;
 use crate::core::stress::ReleaseYield;
 use crate::core::types::{LockId, ThreadId, get_current_thread_id};
 #[cfg(feature = "logging-and-visualization")]
@@ -153,7 +155,7 @@ impl<T> Mutex<T> {
 
         // Optimistic Fast Path (Disabled during stress testing to ensure full detector coverage)
         #[cfg(not(feature = "stress-test"))]
-        if let Some(guard) = self.inner.try_lock() {
+        if let Some(guard) = try_with_spin(|| self.inner.try_lock()) {
             self.state.owner.store(tid_usize, Ordering::Release);
             let tracked_globally =
                 cfg!(feature = "lock-order-graph") || self.state.contention.has_waiters();
