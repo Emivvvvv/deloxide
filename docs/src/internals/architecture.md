@@ -1,129 +1,103 @@
-# Architecture and Fast Path
+# Architecture and fast path
 
-Deloxide wraps real `parking_lot` synchronization primitives. The wrapper decides
-whether an operation can finish locally or must synchronize detector state; the
-global detector does not replace the physical lock and does not protect your
-application data.
+Deloxide locks are wrappers around `parking_lot` locks. The `parking_lot` lock protects
+your data. Deloxide only keeps track of who holds it and who waits for it.
 
 ![Deloxide runtime architecture: solid default paths and dashed optional feature paths](../assets/architecture.svg)
 
-Solid arrows are work in the default active wait-for detector. Dashed arrows are
-compile-time features: the lock-order graph (LOG), stress scheduling, and logging
-with visualization. Neither historical order analysis nor event logging exists in
-a default-feature build.
+Solid arrows are the default build. Dashed arrows need a feature: the lock-order graph
+(LOG), stress testing, and logging with visualization.
 
-## Where state lives
+## The parts
 
-| Boundary | Current responsibility | Source |
+| Part | What it does | Source |
 | --- | --- | --- |
-| Rust wrappers and C entry points | Reach the tracked `Mutex`, `RwLock`, and `Condvar` wrappers and their physical `parking_lot` objects. | `src/core/locks/` |
-| Per-lock metadata | Publish a Mutex owner or RwLock writer hint, list the readers of an RwLock, and count blocking slow-path activity. | `src/core/locks/mutex.rs`, `rwlock.rs`, and `contention.rs` |
-| Global detector | Serialize ownership maps, readers of contended locks, mode-aware wait intents, reverse waiter lookup, and graph repair behind one detector mutex. | `src/core/detector/mod.rs` and `wait.rs` |
-| Direct wait-for graph | Store `Thread -> Thread` adjacency and search for a path that a new dependency would close into a cycle. | `src/core/graph/wait_for_graph.rs` |
-| Report boundary | Validate active evidence, then send `DeadlockInfo` to a dedicated callback thread outside the detector lock. | `src/core/detector/deadlock_handling.rs` and `mod.rs` |
+| Rust and C locks | Wrap the `parking_lot` locks | `src/core/locks/`, `src/ffi/` |
+| Data in each lock | The owner of a Mutex or the writer of an RwLock, the readers of an RwLock, and the number of slow waiters | `src/core/locks/mutex.rs`, `rwlock.rs` and `contention.rs` |
+| Global detector | Who holds and who waits, for the locks that somebody waits for. Protected by one mutex. | `src/core/detector/mod.rs` and `wait.rs` |
+| Wait-for graph | Edges from thread to thread, and the search for cycles | `src/core/graph/wait_for_graph.rs` |
+| Reports | Create the `DeadlockInfo` and send it to the callback thread | `src/core/detector/deadlock_handling.rs` and `mod.rs` |
 
-The per-lock owner value is a hint for bridging an exclusive fast acquisition into
-the global detector when contention appears. The detector's mode-aware ownership
-maps are the facts used to resolve and validate dependencies. See
-[Wait-For Graph](wait-for-graph.md) for that separation.
+The owner in the lock is only a hint for the detector. It is needed because a thread that
+took a free lock doesn't tell the detector. [Direct wait-for graph](wait-for-graph.md)
+explains what the detector does with it.
 
-## Eligible uncontended exclusive operations
+## The fast path
 
-Blocking Mutex acquisition and RwLock write acquisition begin with a physical
-`try_lock`/`try_write` when the `stress-test` feature is not compiled:
+A Mutex lock or an RwLock write first tries to take the lock without the detector:
 
-1. The wrapper attempts the physical primitive before entering the global
-   detector.
-2. On success, it publishes the actual thread ID to the per-lock owner atomic.
-3. It checks the per-lock slow-waiter count. If there is no slow waiter and the
-   `lock-order-graph` feature is not compiled, it can return without ownership-map
-   updates, wait-intent allocation, graph traversal, or the detector mutex.
-4. On guard drop, it clears the owner hint before the physical guard is released.
-   A guard that was globally tracked, or a release that observes a slow waiter, also
-   reports the release and repairs affected detector state. Otherwise release
-   stays local.
+1. Try the `parking_lot` lock. If it is not free, try a few more times for a very short
+   time.
+2. If it worked, store our thread ID in the lock as the owner.
+3. Look at the number of slow waiters. If it is zero, we are done. No global mutex, no
+   allocation, no graph.
+4. On release, clear the owner and then release the `parking_lot` lock. If somebody waits
+   or the detector knows about this lock, tell the detector too.
 
-Successful nonblocking `try_lock` and `try_write` use the same publication rule.
-Logging, when compiled and initialized, can record an eligible fast operation
-without turning it into wait-for graph work.
+`try_lock` and `try_write` store the owner in the same way when they succeed.
 
-RwLock reads use a different path because a future writer depends on every reader.
-Each RwLock keeps its own list of the threads that hold a read guard. A read adds its
-thread to this list and removes it on release. It uses the global detector only when a
-slow waiter is visible or the `lock-order-graph` feature is compiled.
+With the `stress-test` feature, blocking locks and writes skip the fast path. With
+`lock-order-graph`, every acquisition also goes to the detector. If logging is on, a fast
+operation is written to the log, but it doesn't touch the graph.
 
-## The contention handshake
+RwLock reads work a bit differently, because a writer has to wait for every reader. Each
+RwLock has its own list of the threads that read it. A read adds its thread to the list
+and removes it on release. It uses the global detector only if there is a slow waiter or
+the `lock-order-graph` feature is compiled.
 
-When an initial physical attempt fails, the wrapper registers a per-lock
-`SlowWaiter` token before acquiring the global detector mutex. While holding that
-mutex, it tries the physical acquisition again:
+## When the lock is not free
 
-- If the recheck succeeds, acquisition is completed in detector state and no wait
-  intent is persisted.
-- If it still fails, the wrapper reads the actual Mutex owner or RwLock writer hint,
-  records `Thread -> (Lock, Mode)`, derives direct edges to incompatible owners,
-  and returns any candidate cycle for validation.
-- The wrapper then leaves the detector, blocks in `parking_lot`, publishes the
-  actual owner after physical acquisition, completes the detector acquisition,
-  and finally drops the slow-waiter token.
+The thread registers itself as a `SlowWaiter` of this lock, takes the detector mutex, and
+tries the lock again:
 
-The token makes concurrent fast-path owners publish globally while a waiter could
-depend on them. Condvar wait uses the same protection: it holds a Mutex contention
-token across physical release, sleep, and possible reacquisition, so a fast owner
-during that interval publishes the owner that really acquired the mutex.
-Notification never substitutes the notifier as an owner.
+- If it works now, the detector stores the thread as the owner. There is no wait.
+- If not, the detector reads the owner from the lock, stores `Thread -> (Lock, Mode)`, adds
+  the edges to the owners and looks for a cycle.
 
-The owner and the slow-waiter count are separate atomics, so an owner can change while a
-waiter registers. The recheck, the ownership publication and the waiter repair handle this,
-and the detector reads the owners again before it reports a deadlock.
+Then the thread leaves the detector and blocks in `parking_lot`. When it gets the lock, it
+stores itself as the owner, tells the detector and removes the `SlowWaiter`.
 
-## Ownership publication and repair
+While there is a `SlowWaiter`, all new owners of this lock tell the detector about
+themselves. `Condvar` uses this too: it stays registered while the thread sleeps and until
+it has the mutex back.
 
-Completing a contended Mutex or RwLock write updates detector ownership, clears the
-acquiring thread's intent, and refreshes waiters affected by that lock. Mutex
-release performs a full affected-waiter refresh after removing its owner. RwLock
-transitions are mode-specific: a successful read refreshes the waiters of the lock if
-there are any, and the final read release or a write release removes the edges to that
-owner.
+The owner and the number of slow waiters are two separate atomics, so an owner can change
+while a waiter registers. Trying again, storing the owner and updating the waiters handle
+this. The detector also reads the owners again before it reports a deadlock.
 
-Refresh uses the stable wait intent rather than trusting an older sampled target.
-If lock L transfers from T1 to T3 while T2 is still waiting, the derived edge can
-change from `T2 -> T1` to `T2 -> T3`. Maintenance continues across all owners and
-all indexed waiters even after it finds the first candidate cycle.
+## When the owner changes
 
-## Optional work is genuinely optional
+When a waiting thread gets a Mutex or a write lock, the detector stores it as the owner,
+removes its wait and updates all other waiters of this lock. A Mutex release updates all
+waiters too. For an RwLock, a new read updates the waiters if there are any, and the last
+read release or a write release removes the edges to that thread.
 
-- `lock-order-graph` can maintain historical `Lock -> Lock` acquisition order.
-  Compiling it makes eligible exclusive acquisitions detector-visible; the graph
-  itself is present only when runtime configuration enables checking. Its findings
-  are potential order cycles, not active wait cycles.
-- `stress-test` removes the normal early-return branch for blocking Mutex and
-  RwLock writes. Configured stress modes can also delay a slow attempt and yield
-  after release to perturb scheduling.
-- `logging-and-visualization` adds an event logger and the evidence consumed by the
-  visualizer. Without the feature, logger hooks are no-ops. With it, logging is a
-  separate evidence path and does not make the LOG active.
+The update always starts from what a thread waits for, not from its old edge. If lock L goes
+from T1 to T3 while T2 waits, the edge changes from `T2 -> T1` to `T2 -> T3`. The update
+always finishes for all owners and waiters, even if it finds a cycle on the way.
 
-The callback dispatcher is part of the active detector, not a logging feature.
-Validated evidence is queued after the detector mutex is released; a panic from
-one callback invocation is contained so the dispatcher can process later reports.
+## Optional features
 
-## Cost model
+- `lock-order-graph` remembers the order of locks as `Lock -> Lock` edges. The graph exists
+  only if the checks are turned on, but the feature sends every acquisition to the detector
+  either way.
+- `stress-test` can add a delay before a lock and a yield after a release.
+- `logging-and-visualization` writes the events. Without it, the log functions do nothing.
 
-An eligible uncontended Mutex or RwLock write performs a physical try operation,
-owner publication, and contention observations: expected constant local work.
-An uncontended RwLock read updates the reader list of its lock. Physical
-parking and scheduler behavior remain costs of `parking_lot` and the operating
-system, not costs this model bounds.
+The callback thread is always there. Reports are sent to it after the detector mutex is
+released. If a callback panics, the thread continues with the next report.
 
-Let `V` and `E` describe the explored direct thread graph. A single breadth-first
-path search is `O(V + E)` in the explored component. A wait or refresh can propose
-multiple owner edges, and a lock can have multiple indexed waiters, so its total
-work also depends on the incompatible-owner and waiter counts; it is not
-universally “one linear scan.” Complete validation depends on cycle length and
-mode-aware owner lookup, including enumerating RwLock readers for write waits.
+## Cost
 
-Memory grows with tracked owners and reader recursion counts, current wait intents,
-the lock-to-waiter index, forward and reverse WFG edges, and cached traversal
-buffers. Optional LOG state and logging queues add separate growth. These are
-shape-dependent bounds, not a fixed per-process cap.
+- A free Mutex or RwLock write: one try on the lock and a few atomics.
+- A free RwLock read: also an update of the reader list of that lock.
+- Waiting in `parking_lot` and in the operating system comes on top and doesn't depend on
+  Deloxide.
+
+A search for a cycle is a breadth-first search: `O(V + E)` for the threads and edges it can
+reach. One wait can add many edges, because a write waits for every reader, and one release
+can update many waiters. So the full cost also depends on the number of readers and waiters.
+The check before a report depends on the length of the cycle.
+
+Memory grows with the number of held locks, waits, edges and cached buffers. The lock-order
+graph and the log queue need extra memory. There is no fixed limit.

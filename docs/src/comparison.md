@@ -1,30 +1,23 @@
 # Why Deloxide
 
-The Rust ecosystem offers several approaches to concurrency safety, each with
-different trade-offs. Deloxide is built to bridge the gap between lightweight
-but passive monitoring and heavyweight synchronous debugging.
+There are a few ways to find deadlocks in Rust. Each of them is good at something else.
 
-## The landscape
+## The options
 
-**Static analysis** checks code before it runs. It can find useful ordering
-problems early, but complex path and concurrency assumptions can produce noisy
-results. It also cannot reconstruct the runtime schedule that produced an
-incident.
+**Static analysis** checks the code without running it. It can find problems early, but it
+can also warn about code that is fine. It can't tell you what happened in a program that
+hangs now.
 
-**Passive dynamic detection**, such as a periodic `parking_lot` deadlock check,
-keeps normal lock operations fast. Because observation happens later and the
-detector does not perturb scheduling, timing-sensitive bugs may fail to manifest
-or may only be reported at the next polling interval.
+**Periodic checks**, like the deadlock detection of `parking_lot`, keep locks fast. They
+look for deadlocks from time to time, so you get the report later. They also don't help you
+to make a rare deadlock happen.
 
-**Synchronous graph analysis**, such as
-`no_deadlocks`, updates a global model around lock operations and finds cycles
-immediately. This makes every lock operation much slower.
+**Checking on every operation**, like `no_deadlocks` does, finds a deadlock immediately.
+This makes every lock operation much slower.
 
-**Deloxide** combines synchronous active detection with an Optimistic Fast Path.
-Eligible uncontended Mutex and exclusive RwLock operations avoid global graph
-work, while contended operations publish the evidence needed for a current
-wait-for cycle. Optional features add predictive lock-order analysis, schedule
-stress, logging, and visualization only when the investigation needs them.
+**Deloxide** also finds a deadlock when it happens, but it does the expensive work only when a
+thread has to wait. A free Mutex or RwLock takes the fast path. Lock-order analysis,
+stress testing, logging and visualization are there when you need them.
 
 ## Feature matrix
 
@@ -47,26 +40,17 @@ where Deloxide is slower, and the raw data of a later run with Deloxide 1.1.0.
 
 ## What Deloxide adds
 
-Deloxide covers the full lifecycle of a concurrency defect:
+- **While you develop:** lock-order analysis finds risky orders before they block a run.
+- **In tests:** stress testing makes rare deadlocks happen more often.
+- **When it hangs:** the report shows the threads and the locks they wait for.
+- **After that:** your callback can save the report, send an alert or tell another part of
+  your program.
+- **To understand it:** the log becomes a timeline and a graph that you can click through.
+- **In production:** the fast path keeps the cost low. Measure it with your own program.
+- **In C:** the same detector works through a header file.
 
-- **Development:** lock-order analysis finds dangerous inversions before they
-  block a run.
-- **Testing:** random and component-based stress modes make rare schedules
-  substantially easier to manifest.
-- **Diagnosis:** active WFG reports identify the participating threads and waited
-  locks immediately.
-- **Response:** custom callbacks can record evidence, send alerts, export
-  telemetry, or notify an application supervisor.
-- **Investigation:** structured logs become an interactive execution timeline and
-  dependency graph.
-- **Production:** the Optimistic Fast Path avoids global graph work on eligible
-  uncontended exclusive operations; measure application impact before rollout.
-- **Integration:** Rust applications get guard-based wrappers and C applications
-  use the same detector through the shipped header.
-
-That combination is Deloxide's selling point. It is not only another lock
-implementation and not only a post-hoc deadlock check; it is one toolkit for
-finding, reproducing, explaining, and monitoring the bug.
+So Deloxide is more than a lock or a check that runs after the hang. It helps you to find,
+reproduce, understand and watch for deadlocks.
 
 The detailed results are in
 [Performance and benchmarks](production/performance.md) and the

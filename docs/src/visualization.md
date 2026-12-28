@@ -1,8 +1,8 @@
 # Logging and visualization
 
-An active callback tells you which threads and locks form a cycle. Logging adds
-the execution path that led there: thread lifecycle, lock attempts, acquisitions,
-releases, condition-variable events, and the final finding.
+A report tells you which threads and locks are in the deadlock. The log shows how they got
+there: thread starts and exits, lock attempts, locks taken and released, condition
+variable events, and the deadlock itself.
 
 ## Enable logging
 
@@ -11,7 +11,7 @@ releases, condition-variable events, and the final finding.
 deloxide = { version = "1.2", features = ["logging-and-visualization"] }
 ```
 
-Choose a log path when Deloxide starts:
+Choose a file when you start Deloxide:
 
 ```rust,no_run
 # extern crate deloxide;
@@ -24,11 +24,9 @@ Deloxide::new()
     .expect("start Deloxide");
 ```
 
-Without `with_log`, a logging-enabled build uses `deloxide.log`. The logger
-creates missing parent directories and truncates an existing selected file.
-For production captures, add a PID, UUID, or another collision-proof component;
-the built-in timestamp has one-second precision. `{timestamp}` also works in
-directory names. The log file of the first start is used until the process exits.
+Without `with_log`, the file is `deloxide.log`. Missing folders are created and an existing
+file is overwritten. `{timestamp}` also works in folder names. The first log file is used
+until the process exits.
 
 A background thread writes the records. Call `flush_logs` before the process exits
 or before another program reads the file:
@@ -41,12 +39,12 @@ flush_logs().expect("write pending logs");
 ```
 
 It returns an error if any record could not be written since the start, because the
-log is incomplete then. A successful flush means that the records are given to the
-operating system, not that they survive a power loss.
+log is incomplete then. After a successful flush the operating system has the records.
+They can still be lost if the computer loses power.
 
 ## Open the viewer
 
-Use `showcase` for a retained file:
+Open a finished log file with `showcase`:
 
 ```rust,no_run
 # extern crate deloxide;
@@ -56,8 +54,8 @@ showcase("logs/deloxide_20260729_120000.log")
     .expect("open visualization");
 ```
 
-Use `showcase_this()` when the current process owns the active logger. It flushes
-pending records before opening the current file.
+`showcase_this()` opens the log of the running program. It writes the pending records
+first. You can also open a file from the command line:
 
 ```console
 cargo run --features logging-and-visualization --bin deloxide -- \
@@ -66,21 +64,18 @@ cargo run --features logging-and-visualization --bin deloxide -- \
 
 ![Deloxide timeline and thread-lock graph](assets/visualization.png)
 
-The timeline shows the tracked events leading to the report. The graph lets you
-follow each waiting thread to the lock and incompatible owner that complete the
-cycle. Use the shared IDs to correlate the callback, log, and application
-telemetry.
+The timeline shows the events before the deadlock. In the graph you can follow each thread
+to the lock it waits for and to the thread that holds it. The IDs are the same as in the
+report.
 
-## Operational notes
+The log has one JSON record in each line, so you can also read it with your own tools.
 
-The viewer compresses and encodes the log into a URL parameter, then opens
-`https://deloxide.vercel.app/`. Review the log for sensitive identifiers before
-opening it outside an approved environment.
+## Good to know
 
-The ordinary-event logger queue is currently unbounded. During a long capture,
-monitor memory, file growth, storage retention, and writer progress. Keep the
-structured callback as the primary alert; visualization is supporting evidence.
-
-Browser launch and file handling can fail. Do not open the viewer inside the
-deadlock callback. Hand the report to an incident worker, retain the log, and
-open it from a controlled path.
+- The viewer puts the log into a link and opens `https://deloxide.vercel.app/` in your
+  browser. Check the log for private names or IDs before you open it.
+- The log queue has no size limit. If your program creates events faster than the disk can
+  write them, it uses more and more memory. Watch the memory and the file size in long runs.
+- `{timestamp}` changes once per second. Add the process ID if you start many processes.
+- Don't open the viewer in the deadlock callback. Opening a browser can be slow or fail.
+  Save the report there and open the log later.

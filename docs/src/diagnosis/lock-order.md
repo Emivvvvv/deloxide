@@ -1,17 +1,29 @@
-# Finding Inconsistent Lock Order
+# Lock-order analysis
 
-Lock-order checking is a development aid for discovering an ordering rule that could deadlock under a different schedule. It must never be presented as an active wait-for graph result: [`DeadlockSource::LockOrderViolation`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html#variant.LockOrderViolation) is **potential**, whereas [`DeadlockSource::WaitForGraph`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html#variant.WaitForGraph) is an active, validated cycle.
+A deadlock often needs an unlucky timing. Lock-order analysis finds the mistake earlier:
+it remembers in which order your program takes its locks and tells you when two orders
+don't fit together.
 
-## Enable and control it
+These reports have the source
+[`LockOrderViolation`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html#variant.LockOrderViolation).
+They show a **possible** deadlock, not a blocked program. See
+[Active and possible deadlocks](reports.md#active-and-possible-deadlocks).
 
-The builder methods exist only with the `lock-order-graph` Cargo feature:
+## Turn it on
+
+Add the feature:
 
 ```toml
 [dependencies]
 deloxide = { version = "1.2.0", features = ["lock-order-graph"] }
 ```
 
-When that feature is compiled, [`Deloxide::new`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.new) enables order checking by default. Make the choice visible in development or CI configuration with [`with_lock_order_checking`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.with_lock_order_checking), and turn it off explicitly for a controlled comparison with [`no_lock_order_checking`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.no_lock_order_checking).
+With this feature, [`Deloxide::new`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.new)
+turns the checks on by default. You can also say it in the code with
+[`with_lock_order_checking`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.with_lock_order_checking),
+or turn it off with
+[`no_lock_order_checking`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.no_lock_order_checking).
+Without the feature these two methods don't exist, and only active deadlocks are found.
 
 ```rust,no_run
 # extern crate deloxide;
@@ -20,56 +32,55 @@ use deloxide::{DeadlockSource, Deloxide};
 Deloxide::new()
     .with_lock_order_checking()
     .callback(|info| match info.source {
-        DeadlockSource::WaitForGraph => {
-            // Active, validated deadlock: preserve evidence and page/escalate.
-        }
-        DeadlockSource::LockOrderViolation => {
-            // Potential ordering cycle: send to code-review/triage workflow.
-        }
+        DeadlockSource::WaitForGraph => eprintln!("deadlock: {info:?}"),
+        DeadlockSource::LockOrderViolation => eprintln!("possible deadlock: {info:?}"),
     })
     .start()
-    .expect("detector initialization");
-
-// For a baseline run with the feature compiled:
-// Deloxide::new().no_lock_order_checking().start()?;
+    .expect("start Deloxide");
 ```
 
-Without the Cargo feature, neither control is available and no historical order graph is maintained. The normal detector can still emit active `WaitForGraph` reports.
+## How it works
 
-## How an edge becomes a finding
-
-Whenever a thread holds A and then acquires B, the order graph records the directed relationship `A -> B`. It does not need to observe both locks blocked at once.
+When a thread holds A and then takes B, the graph gets an edge `A -> B`. A report is sent
+when the edges form a circle. The two locks don't have to be blocked at the same time.
 
 ```text
-earlier path:  hold A, then acquire B    records A ──► B
-later path:    hold B, then acquire A    would add B ──► A
+earlier:  hold A, then take B    adds A ──► B
+later:    hold B, then take A    adds B ──► A
 
-result:        A ──► B ──► A             potential lock-order cycle
+result:   A ──► B ──► A          possible deadlock
 ```
 
-Only operations that can block add an edge. Taking A with `try_lock` while holding B is a safe back-off, so it is not reported. A lock taken with `try_lock` is still held, so blocking on another lock after it does add an edge.
+Only operations that can block add an edge. Taking A with `try_lock` while holding B is
+safe, so it is not reported. A lock taken with `try_lock` is still held, so blocking on
+another lock after it does add an edge.
 
-The graph also knows how an `RwLock` was used. Two readers never form a cycle through the same lock, but a reader and a writer do.
+The graph also knows how an `RwLock` was used. Two readers never form a cycle through the
+same lock, but a reader and a writer do.
 
-The report contains `source: LockOrderViolation`, a one-thread contextual `thread_cycle`, the requested `(thread, lock)` pair, and `lock_order_cycle: Some(...)`. The historical graph deliberately survives the individual critical sections that created its edges. Consequently it may expose a dangerous inversion that never manifested during a run, but it cannot prove concurrent blockage. An active wait-for graph instead contains current thread-to-incompatible-owner dependencies and is independently validated before producing `WaitForGraph`.
+The edges stay after the locks are released. That is why it can find a mistake that never
+caused a deadlock in this run. It also means that it can't tell if the two places ever
+run at the same time.
 
-## Development and CI workflow
+## Using it in development and CI
 
-1. Enable `lock-order-graph` in a development/CI feature set and install a callback that records the full `DeadlockInfo` payload.
-2. Exercise distinct entry points, error/rollback paths, and shutdown paths. These are the places most likely to acquire the same resources in a different order.
-3. Group potential findings by the normalized `lock_order_cycle`, then identify the acquisition sites for every edge. Treat numeric IDs as run-local evidence; use logs and symbols to name the resources.
-4. Decide whether the paths can hold the same lock instances concurrently. If they cannot, document why and keep a regression test; if they can, impose a consistent acquisition order or remove the nested hold.
-5. Run the focused scenario repeatedly, optionally with [stress mode](stress-testing.md), then run the normal test suite. A later active `WaitForGraph` report raises the issue from a potential warning to an incident-quality reproduction.
+1. Build your tests with `lock-order-graph` and save the whole report in the callback.
+2. Run different parts of the program. Error handling, rollback and shutdown code are
+   good places to look, because they often take locks in another order.
+3. For each report, find the place in the code for every edge of `lock_order_cycle`. Lock
+   IDs can change between runs, so use the log to find out which lock it is.
+4. Check if these places can use the same locks at the same time. If yes, use one order
+   everywhere or don't hold both locks. If no, write down why and keep a test for it.
+5. Run the test again, maybe with [stress testing](stress-testing.md). If you get a
+   `WaitForGraph` report, the deadlock is real.
 
-Keep a baseline run with `no_lock_order_checking()` when measuring the checking cost or isolating a report. Do not use that baseline to dismiss an already observed cycle.
+To see what the checks cost, run once with `no_lock_order_checking()`.
 
 ## Triage rules
 
-| Finding shape | Interpretation | Next action |
+| What you see | What it means | What to do |
 | --- | --- | --- |
-| Repeated identical `lock_order_cycle` across test runs or code paths | Strong evidence of a stable inconsistent policy, still **potential** rather than active. | Assign an owner, map all edges to source, and fix or document a proven non-overlap invariant. |
-| One-off cycle after a rare error/shutdown path | A potential path worth preserving before it disappears. | Save the payload/log, create a focused test, and determine whether the instances can overlap. |
-| `WaitForGraph` also appears | An active, validated deadlock occurred; it is not “just” a lock-order warning. | Follow [report reading](reports.md), capture stacks, and fix immediately. |
-| Only `LockOrderViolation` appears under stress | Stress found an order inversion, not a deterministic deadlock. | Reduce the scenario and continue scheduled testing; do not claim a production deadlock without active evidence. |
-
-Potential findings are most useful before release because they turn scheduling-dependent defects into reviewable lock-order evidence. They complement, and never replace, the current-state wait-for detector.
+| The same `lock_order_cycle` again and again | Your code really uses two different orders. | Find all edges in the code and fix the order, or write down why the places can't run together. |
+| A cycle that appeared once, in a rare error or shutdown path | It is still possible. | Save the report and the log, and write a small test for it. |
+| A `WaitForGraph` report too | The deadlock really happened. | Fix it now. See [Reading a report](reports.md). |
+| Only `LockOrderViolation`, even with stress testing | The order is wrong, but the deadlock didn't happen in your runs. | Make the test smaller and keep trying, or just fix the order. |

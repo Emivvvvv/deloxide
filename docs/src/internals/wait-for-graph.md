@@ -1,121 +1,103 @@
-# Direct Wait-For Graph
+# Direct wait-for graph
 
-The graph used for active deadlock detection remains a direct thread graph:
+To find a deadlock, Deloxide keeps a graph of threads:
 
 ```text
-waiting thread  ──►  current incompatible owner
+waiting thread  ──►  thread that blocks it
 ```
 
-Deloxide also keeps the fact that supports each derived edge:
+For each waiting thread it also stores what the thread wants:
 
 ```text
 Thread  ──►  (Lock, Mode)
 ```
 
-That mode-aware wait intent is not a second traversal graph. It lets the detector
-re-resolve an edge when ownership changes and check whether every dependency in a
-candidate cycle is still current.
+This second part is called the wait intent. It is not another graph to search in. The
+detector uses it to find the right thread again when the owner of a lock changes, and to
+check a cycle before reporting it.
 
-## Resolve a wait into owners
+## Who blocks a thread
 
-`WaitMode` in `src/core/detector/wait.rs` determines which owners prevent the
-physical operation:
+`WaitMode` in `src/core/detector/wait.rs` decides who blocks a wait:
 
-| Wait intent | Incompatible owners | Consequence |
+| Wait | Blocked by | Edges |
 | --- | --- | --- |
-| `Mutex` | The one current Mutex owner, if any. | At most one derived edge. |
-| `RwRead` | The current RwLock writer, or the waiting writers if readers hold the lock and new reads are rejected. | Other readers are compatible and create no edge. |
-| `RwWrite` | The current writer plus every thread with a positive read count. | One waiter can have many outgoing edges; a reader upgrading in place includes itself. |
+| `Mutex` | The owner of the Mutex | At most one |
+| `RwRead` | The writer. If readers hold the lock and new reads are still rejected, the waiting writers. | Other readers don't block a read, so there is no edge to them. |
+| `RwWrite` | The writer and all readers | One for each of them. If the thread reads the same lock itself, also one to itself. |
 
-Reader ownership is counted per thread. Two read guards held by the same thread
-represent one owner identity with count two, while two different reading threads
-are two incompatible owners for a writer. Dropping one recursive read guard leaves
-the dependency in place until that thread's final read guard is released.
+A thread that has two read guards is still one reader. The edge to it stays until its last
+read guard is dropped.
 
-## Register only after a physical recheck
+## Adding a wait
 
-The wrappers in `src/core/locks/mutex.rs` and `rwlock.rs` first observe a failed
-physical attempt and register a slow-waiter token. The slow-path helpers in
-`src/core/detector/mutex.rs` and `rwlock.rs` then hold the global detector while
-trying the physical primitive again.
+The locks in `src/core/locks/mutex.rs` and `rwlock.rs` first try to take the lock. If that
+fails, they register a slow waiter. Then `src/core/detector/mutex.rs` and `rwlock.rs` take
+the detector mutex and try again. Only if this fails too, the wait is stored.
 
-If this recheck acquires the primitive, the detector completes ownership without
-creating a wait. Only another physical failure persists the wait intent and asks
-the detector to resolve current incompatible owners. The owner hint can publish an
-exclusive owner that previously used the local fast path; it must be the wrapper's
-actual owner observation, never a guessed notifier or other convenient thread.
+The owner always comes from the lock itself. Deloxide never guesses it, for example from
+the thread that called notify.
 
-For each wait intent, `set_wait_intent` maintains two indexes:
+`set_wait_intent` stores a wait in two maps:
 
-- `thread_waits_for` maps the thread to its one current `(lock, mode)`;
-- `lock_waiters` maps the lock back to every thread whose intent names it.
+- `thread_waits_for`: from the thread to its `(lock, mode)`;
+- `lock_waiters`: from the lock to all threads that wait for it.
 
-Replacing or clearing an intent also clears that thread's derived outgoing WFG
-edges. The reverse lock-to-waiter index makes handoff repair local to the affected
-lock instead of requiring a scan of all thread intents.
+A thread can wait for only one lock. When its wait changes or ends, its edges are removed.
+With `lock_waiters`, the detector only has to update the waiters of one lock and not look at
+all threads.
 
-## Direct edges and candidate traversal
+## Finding a cycle
 
-`WaitForGraph` in `src/core/graph/wait_for_graph.rs` stores forward and reverse
-thread adjacency. Before storing a novel `A -> B` edge, it runs breadth-first
-search from B to A:
+Before it adds a new edge `A -> B`, the graph searches for a path from B to A with a
+breadth-first search:
 
 ```text
 existing path:  B -> ... -> A
-new dependency: A -> B
-candidate:      B -> ... -> A -> B
+new edge:       A -> B
+cycle:          B -> ... -> A -> B
 ```
 
-The returned candidate vector is the existing path, without repeating its first
-thread. The closing dependency is supported by A's current wait intent and owner
-resolution; it is not inserted after the search reports a cycle. A self-dependent
-RwLock upgrade is the one-node case.
+The search returns the path without repeating the first thread. This is a candidate, which
+is [checked](validation.md) before it is reported. The edge that closes the cycle is not
+added to the graph. A thread that waits for itself, like a read-to-write upgrade, is a cycle
+with one thread.
 
-Registering a write wait may propose edges to many readers. The detector retains
-the first candidate it finds but continues processing the remaining owners.
-Likewise, refresh retains the first candidate but still repairs every indexed
-waiter. Candidate selection is therefore not a promise to enumerate or dispatch
-every cycle in one transition.
+A write can add edges to many readers. The detector keeps the first candidate but still adds
+the other edges. Updating the waiters of a lock works in the same way. So if there are many
+cycles at once, not all of them are reported.
 
-The graph's reverse thread adjacency serves a different purpose from
-`lock_waiters`: it removes incoming edges when tracked thread cleanup runs and
-removes the matching reverse entry when an outgoing edge is cleared.
+The graph also stores the edges backwards. This makes it fast to remove a thread that exits,
+or a single edge.
 
-## Handoff refresh
+## When a lock moves to another thread
 
-Suppose T2 waits for Mutex L while T1 owns it:
+T2 waits for Mutex L, and T1 owns it:
 
 ```text
-intent: T2 -> (L, Mutex)
-edge:   T2 -> T1
+wait: T2 -> (L, Mutex)
+edge: T2 -> T1
 ```
 
-If detector ownership later says T3 owns L, refreshing L clears T2's old outgoing
-edges, resolves its unchanged intent again, and proposes `T2 -> T3`. This logic is
-implemented by `refresh_waiters_for_lock` and is called from the ownership paths
-that need affected-waiter maintenance.
+If T3 becomes the owner, `refresh_waiters_for_lock` removes the old edge of T2, looks up what
+T2 waits for, and adds `T2 -> T3`.
 
-The concrete RwLock behavior is mode-aware rather than a blanket refresh:
+This is done when a Mutex gets a new owner or is released. An RwLock does only what is needed:
 
-- a successful read refreshes indexed waiters, so waiting writers also wait for it;
-- the final read release removes edges from writers to that reader;
-- write completion clears the writer's own intent and refreshes indexed waiters;
-- write release removes edges to the released writer.
+- a new read updates the waiters, so waiting writers also wait for this reader;
+- the last read release removes the edges from writers to that reader;
+- a new writer removes its own wait and updates the other waiters;
+- a write release removes the edges to that writer.
 
-Mutex completion and release perform lock-wide refresh. Condvar waiters are linked
-to the actual owner of their Mutex when that owner blocks, and unlinked when the
-Mutex is released. The notifying thread is never made the target.
+A thread in `Condvar::wait` gets an edge to the owner of its Mutex when that owner blocks.
+The edge is removed when the Mutex is released.
 
-## Why the graph uses thread-to-thread edges
+## Why threads and not locks
 
-Traversal, cycle candidates, and active reports are all expressed as direct
-`Thread -> Thread` dependencies. `Thread -> (Lock, Mode)` metadata is supporting
-evidence for reconstruction and validation, not a replacement bipartite
-thread/lock graph. This preserves the main direct-WFG abstraction while allowing
-multiple readers, multiple waiters, and ownership handoff to be represented
-accurately enough for current-state checking.
+The cycles, the search and the reports are all about threads, so the graph has only threads.
+The lock is stored in the wait intent. This is enough to handle many readers, many waiters
+and a changing owner.
 
-The graph is still a sampled detector model. The per-lock owner hint and
-slow-waiter count are separate atomics, and the implementation has no acquisition
-generation. Read [Validate Active Cycles](validation.md) before treating a returned
-path as reportable evidence.
+The graph can be a little behind the real locks for a short time, because fast operations
+don't tell the detector. This is why every cycle is checked again. See
+[Validation](validation.md).

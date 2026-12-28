@@ -26,10 +26,10 @@
 
 - [C guide](c-guide.md)
 
-# Production and evidence
+# Production and results
 
 - [Coverage and limitations](production/limitations.md)
-- [Production operations](production/operations.md)
+- [Using Deloxide in production](production/operations.md)
 - [Performance and benchmarks](production/performance.md)
 - [Why Deloxide](comparison.md)
 
@@ -38,5 +38,5 @@
 - [Architecture and fast path](internals/architecture.md)
 - [Direct wait-for graph](internals/wait-for-graph.md)
 - [Tracked primitive semantics](internals/primitives.md)
-- [Validation and false-positive controls](internals/validation.md)
+- [Validation](internals/validation.md)
 - [Reference](reference.md)

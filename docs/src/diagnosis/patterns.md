@@ -1,16 +1,17 @@
-# Common Hang Patterns
+# Common hang patterns
 
-Deloxide tracks its [`Mutex`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Mutex.html), [`RwLock`](https://docs.rs/deloxide/1.2.0/deloxide/struct.RwLock.html), and [`Condvar`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Condvar.html) wrappers. A `WaitForGraph` finding is an active, validated thread cycle; a `LockOrderViolation` finding is a potential order cycle reconstructed from earlier acquisitions. The distinction matters in every pattern below.
+This page shows the usual ways to block a program, what Deloxide reports, and how to fix
+them. "Active" and "possible" are explained in [Reading a report](reports.md).
 
-| Pattern | What Deloxide observes | Report and repair direction |
+| Pattern | Report | Fix |
 | --- | --- | --- |
-| [Two-Mutex inversion](#two-mutex-inversion) | Each thread owns one mutex and attempts the other. | Active `WaitForGraph` when the two waits coexist; lock-order checking may warn earlier. Establish one acquisition order or avoid holding both together. |
-| [Three-lock cycle](#three-lock-cycle) | Three directed waits close a ring. | Active `WaitForGraph` has three ordered thread IDs; a lock-order cycle is only potential. Put all three resources in one consistent order. |
-| [Same-thread Mutex re-entry](#same-thread-mutex-re-entry) | A thread attempts a non-reentrant mutex it already owns. | A one-thread active cycle can be reported. Drop/pass the guard before the nested call, or avoid re-entering the critical section. |
-| [RwLock read-to-write self-deadlock](#rwlock-read-to-write-self-deadlock) | A writer request is incompatible with every reader, including the requesting reader. | An active report can include the same thread. Release the read guard before writing; use an explicit application-level upgrade protocol if required. |
-| [Writer behind several readers](#writer-waiting-for-multiple-readers) | One write request has wait edges to all incompatible readers. | Waiting alone is not a cycle and produces no report. If a cycle closes through one reader, it is active `WaitForGraph`; shorten reader critical sections or redesign handoff. |
-| [Condvar wait then reacquire](#condvar-wait-and-mutex-reacquisition) | A waiter releases its mutex, waits for notification, then gets a synthetic tracked mutex attempt when notified. | A callback only occurs if reacquisition closes an active wait cycle (or a potential order cycle when enabled). Ensure the predicate and ownership protocol make progress. |
-| [Notification without a deadlock](#notification-without-a-deadlock) | `notify_one`/`notify_all` wakes a waiter; it may briefly contend for the mutex. | No callback unless a real wait cycle exists. Do not equate a notification event with deadlock evidence. |
+| [Two-Mutex inversion](#two-mutex-inversion) | Active when both threads wait. Lock-order analysis can warn earlier. | Take both locks in the same order, or don't hold both. |
+| [Three-lock cycle](#three-lock-cycle) | Active, with three threads. | Use one order for all three locks. |
+| [Same-thread Mutex re-entry](#same-thread-mutex-re-entry) | Active, with one thread. | Drop the guard first, or pass the data to the function. |
+| [RwLock read-to-write self-deadlock](#rwlock-read-to-write-self-deadlock) | Active, with one thread. | Drop the read guard before `write()`. |
+| [Writer waiting for multiple readers](#writer-waiting-for-multiple-readers) | None if the readers finish. | Keep reads short. |
+| [Condvar wait and Mutex reacquisition](#condvar-wait-and-mutex-reacquisition) | Active if the waiter can't get its mutex back. | Don't block on something the waiter holds. |
+| [Notification without a deadlock](#notification-without-a-deadlock) | None. | Nothing to fix. |
 
 ## Two-Mutex inversion
 
@@ -19,7 +20,12 @@ T1 holds A, waits for B ──► T2
 T2 holds B, waits for A ──► T1
 ```
 
-The active graph contains `T1 -> T2 -> T1`, so `thread_cycle` names both threads and `thread_waiting_for_locks` maps each to its second mutex. With `lock-order-graph`, seeing `A -> B` in one path and `B -> A` in another emits a potential `LockOrderViolation` even before the overlap happens. Make the second acquisition use the same global order as the first, or split the work so neither path holds both mutexes.
+This is the classic deadlock. `thread_cycle` has both threads and
+`thread_waiting_for_locks` shows the second lock of each. With `lock-order-graph` you get
+a `LockOrderViolation` as soon as both orders were used once, even if nobody was blocked.
+
+Take the locks in the same order in both threads, or change the code so that no thread
+needs both.
 
 ## Three-lock cycle
 
@@ -27,7 +33,9 @@ The active graph contains `T1 -> T2 -> T1`, so `thread_cycle` names both threads
 T1 holds A, waits B ──► T2 holds B, waits C ──► T3 holds C, waits A ──► T1
 ```
 
-An active report orders the three threads around this ring; map each one to the requested lock before changing code. Lock-order analysis can instead report `Some([A, B, C, A])`, which is a potential historical order cycle. Choose a common order for all three locks and retest the three paths together.
+It is the same problem with one more lock. The report has the three threads in the order
+of the waits. Lock-order analysis shows it as `Some([A, B, C, A])`. Choose one order for
+all three locks and test the three paths together.
 
 ## Same-thread Mutex re-entry
 
@@ -37,7 +45,9 @@ T1 calls a helper that locks M again
 T1 waits for T1
 ```
 
-`Mutex` is not re-entrant. When the second acquisition blocks, Deloxide can see a self-edge and emit an active `WaitForGraph` report with a one-element `thread_cycle`; it is not a lock-order warning. Keep the first guard's lifetime explicit, pass access through the helper instead, or move the nested operation outside the guard.
+A `Mutex` can't be locked twice by the same thread. The report has only one thread in
+`thread_cycle`. Drop the guard before you call the helper, or give the helper the data
+instead of the lock.
 
 ## RwLock read-to-write self-deadlock
 
@@ -47,7 +57,11 @@ T1 requests write(R)
 write(R) waits for all readers, including T1
 ```
 
-Write access is incompatible with every active reader. Therefore an active report may name the same thread as requester and owner; this is expected evidence of a read-to-write upgrade attempt, not a duplicate callback. Do not retain the read guard while calling [`RwLock::write`](https://docs.rs/deloxide/1.2.0/deloxide/struct.RwLock.html#method.write). Release it, revalidate the data after acquiring write access, or implement the needed upgrade protocol around your data model.
+[`RwLock::write`](https://docs.rs/deloxide/1.2.0/deloxide/struct.RwLock.html#method.write)
+waits for every reader, so the thread waits for itself. The report has one thread.
+
+Drop the read guard first, then call `write()`. Another thread can change the data in
+between, so check it again after you have the write guard.
 
 ## Writer waiting for multiple readers
 
@@ -57,23 +71,47 @@ W requests write(S)
           └──► R2 (reads S)
 ```
 
-The wait-for graph records an edge from W to each incompatible reader. That is contention, not necessarily a deadlock: if R1 and R2 eventually release, W progresses and no callback is correct. If one reader is itself waiting back through W's path, the closing edge yields an active `WaitForGraph` report. Inspect the ordered cycle rather than assuming every reader named by a lock is part of it.
+The writer waits for both readers. This is normal waiting. If the readers finish, the
+writer continues and there is no report.
 
-## Condvar wait and mutex reacquisition
+It becomes a deadlock if one of the readers waits for something that W holds. The report
+then has only the threads in the cycle, not all readers.
 
-[`Condvar::wait`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Condvar.html#method.wait) releases the associated mutex while sleeping. On notification, Deloxide records the wake-up and immediately tracks the mutex that the waiter must reacquire. The notification itself is not an owner edge. A callback requires a cycle involving that reacquisition (active `WaitForGraph`) or, when enabled, a separate potential `LockOrderViolation`. Protect the condition with the mutex, test the predicate in a loop, and make the notifier update the predicate under that mutex.
+## Condvar wait and Mutex reacquisition
+
+[`Condvar::wait`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Condvar.html#method.wait)
+releases the mutex and needs it back before it returns. This can deadlock too:
+
+```text
+T1 holds A, sleeps in wait(M)     needs M to continue
+T2 holds M, waits for A ──► T1
+```
+
+Deloxide reports this when T2 blocks, even if T1 is still asleep, because T1 can't
+continue without M in any case. The thread that calls notify is not counted as an owner.
+
+Change the condition while you hold the mutex, check it in a loop, and don't hold other
+locks while you wait.
 
 ## Notification without a deadlock
 
-A notifier can call [`Condvar::notify_one`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Condvar.html#method.notify_one) while it still owns the mutex. The woken thread can then wait briefly to reacquire it. That normal sequence may appear in a log but is not a deadlock and should not emit an active report unless another dependency completes a cycle. First verify that the predicate update occurs before notification and that the waiter loops on the predicate; only then investigate a missing wake-up.
+A thread can call
+[`notify_one`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Condvar.html#method.notify_one)
+while it still holds the mutex. The other thread wakes up and waits a moment for the
+mutex. You can see this in the log, but it is not a deadlock and there is no report.
+
+If a thread never wakes up, check that the condition is changed before the notify and
+that the waiting thread checks it in a loop.
 
 ## Hangs that are not lock cycles
 
-| Symptom | Why Deloxide may not classify it | First diagnostic move |
-| --- | --- | --- |
-| Starvation | A thread repeatedly loses scheduling or lock fairness without a closed ownership cycle. | Measure wait duration and contention; check scheduler and lock fairness assumptions. |
-| Livelock | Threads run and retry but make no useful state change. | Trace state transitions/retry counters rather than waiting for a lock-cycle callback. |
-| Missed notification | The required state change or notification did not reach a waiter. | Log the predicate, wait registration, and notifier ordering; use a bounded test timeout. |
-| Blocking I/O | A thread is blocked in a syscall, RPC, database, or channel outside tracked lock ownership. | Capture stacks and I/O traces; bound the external operation. |
+Deloxide doesn't report these, because no locks form a cycle:
 
-These are real production hangs, but a silent Deloxide callback is expected when no cycle exists among tracked wrappers. See [troubleshooting](troubleshooting.md) for the next check.
+| Problem | What happens | What to check first |
+| --- | --- | --- |
+| Starvation | A thread never gets its turn, but the others continue. | Measure how long threads wait for the lock. |
+| Livelock | Threads run and retry, but nothing gets done. | Log the retries and state changes. |
+| Missed notification | A thread sleeps because the condition or the notify never came. | Log the condition, the wait and the notify. Use a timeout in tests. |
+| Blocking I/O | A thread waits for a file, a network call, a database or a channel. | Look at the stacks and add timeouts. |
+
+See [Troubleshooting](troubleshooting.md) for more help.

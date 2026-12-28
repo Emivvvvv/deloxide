@@ -1,36 +1,29 @@
-# Focused Microbenchmark Methodology
+# Microbenchmark notes
 
-Deloxide uses short microbenchmarks as an implementation checkpoint. They are not a
-replacement for application benchmarks or the separate evaluation suite.
+`benches/fast_path.rs` measures single lock operations. It is a quick check after a change,
+not a replacement for measuring a real program.
 
-## Compared revisions
+```sh
+cargo bench --bench fast_path
+```
 
-- Release baseline: commit `3b28ace`
-- Candidate: the current hardening branch at the point of measurement
+## What is measured
 
-Both revisions use the same benchmark source, Rust toolchain, release profile,
-feature set, and machine.
+- Free Mutex lock and unlock
+- Free Mutex lock and unlock without reading the data
+- `parking_lot::Mutex::lock` for comparison
+- `parking_lot::Mutex::try_lock` for comparison
+- Free RwLock read
+- Free RwLock write
+- Two threads that share a Mutex
 
-## Focused cases
+## How to compare two versions
 
-- Uncontended Mutex lock/unlock
-- Uncontended Mutex lock/drop without reading protected data
-- Matched `parking_lot::Mutex::lock` control
-- Matched `parking_lot::Mutex::try_lock` control
-- Uncontended RwLock read
-- Uncontended RwLock write
-- Two-thread Mutex handoff
+Use the same benchmark, Rust version, build settings, features and computer for both.
 
-The full evaluation suite is intentionally excluded.
+Criterion takes 30 short samples and shows an interval. If the result changes by more than
+3%, run it again. If it stays above 5%, look for the reason in the code. Write down both the
+percentage and the time, because a few percent of a nanosecond is very little.
 
-## Interpretation
-
-Criterion reports an estimate interval and outliers for 30 short samples. A movement
-above 3% is repeated before interpretation. A repeatable movement above 5% triggers
-implementation review; it is not hidden by averaging it with slower application
-workloads. Small nanosecond changes are reported both as percentages and absolute
-time because either representation alone can be misleading.
-
-Machine load, thermal state, frequency scaling, and scheduler placement can change
-results between runs. A single run is never described as a regression or an
-improvement.
+Other programs, the temperature and the clock speed of the CPU can change the result. One run
+is not enough to say that something is faster or slower.

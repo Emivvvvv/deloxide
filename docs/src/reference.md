@@ -1,119 +1,82 @@
 # Reference
 
-Deloxide observes synchronization performed through its tracked Rust wrappers or
-C ABI objects. It reports either a cycle in the current wait-for state or, when
-the optional Rust lock-order feature is enabled, a historical ordering risk. It
-does not observe native or third-party primitives that bypass those interfaces.
+A short overview of the words, features and defaults used in this book.
 
 ## Terminology
 
 | Term | Meaning |
 | --- | --- |
-| Tracked primitive | A Deloxide `Mutex`, `RwLock`, or `Condvar` (or its C ABI counterpart) whose operations feed the detector. |
-| Active wait | A thread is currently trying to acquire a tracked lock held incompatibly by another tracked thread. |
-| Wait-for graph | Directed current-state dependencies from a waiting thread to incompatible lock owner(s). |
-| Active cycle | A closed, current wait-for cycle, reported as `WaitForGraph`. |
-| Lock-order graph | Optional history of observed `held lock → requested lock` relationships. |
-| Potential cycle | A circular lock-order pattern, reported as `LockOrderViolation`; it may never block at runtime. |
-| Callback | The application handler that receives a `DeadlockInfo` report. It is an alert handoff, not a recovery transaction. |
+| Tracked lock | A Deloxide `Mutex` or `RwLock`, from Rust or C. A Deloxide `Condvar` is tracked too. |
+| Wait-for graph | Shows which thread waits for which other thread right now. |
+| Active deadlock | A cycle in the wait-for graph, reported as `WaitForGraph`. |
+| Lock-order graph | Remembers which lock was taken while another one was held. Optional. |
+| Possible deadlock | A cycle in the lock-order graph, reported as `LockOrderViolation`. It may never block your program. |
+| Callback | Your function that receives the reports. |
 
 ## Features
 
-| Feature | Default build | What it adds | C integration |
+| Feature | In the default build | What it adds | From C |
 | --- | --- | --- | --- |
-| Active wait-for detection | Enabled | Current ownership/wait tracking and validated active-cycle reports. | Available through tracked C primitives. |
-| `logging-and-visualization` | Disabled | Structured event logging and browser visualization. | Build the library with the feature; initialize C with a log path and use the logging FFI only from that build. |
-| `lock-order-graph` | Disabled | Potential circular acquisition-order reports. | Rust configuration only: the current C initializer disables lock-order checking. |
-| `stress-test` | Disabled | Random or component-based scheduling disturbance for reproduction. | C stress controls must be called before initialization; they return `-1` when the feature is absent. |
+| Active deadlock detection | Yes | Reports threads that block each other | Yes |
+| `logging-and-visualization` | No | A log of all events and a viewer | Build the library with it and pass a log path to `deloxide_init` |
+| `lock-order-graph` | No | Reports risky lock orders | Not available |
+| `stress-test` | No | Delays that make deadlocks happen more often | Call the stress functions before `deloxide_init`. They return `-1` without the feature. |
 
-The default configuration is therefore the active detector without optional logging,
-historical lock-order checking, or stress disturbance. Feature selection changes
-coverage and operational cost; it does not turn a potential report into proof of
-an active deadlock.
+## Report fields
 
-## Deadlock report schema
+| Field | Contents |
+| --- | --- |
+| `source` | `WaitForGraph` or `LockOrderViolation` |
+| `thread_cycle` | Thread IDs in the order of the waits. Only one thread for a lock-order report. |
+| `thread_waiting_for_locks` | `(thread_id, lock_id)`: which thread wanted which lock |
+| `lock_order_cycle` | The locks in a circle for a lock-order report, otherwise empty |
+| `timestamp` | When it was found, in ISO 8601 |
+| `verification_request` | Optional `(lock_id, thread_id)`, normally empty |
 
-### `DeadlockSource` certainty
+[Reading a report](diagnosis/reports.md) explains them with examples. A Rust callback
+receives this as a struct. A C callback receives it as a JSON string that is only valid
+inside the callback, see the [C guide](c-guide.md#initialization-and-callback).
 
-| Source | What was observed | Certainty and response |
-| --- | --- | --- |
-| `WaitForGraph` | A cycle validated against the detector's current wait and ownership state. | Active deadlock among tracked operations. Capture the report and relevant thread stacks as an incident. |
-| `LockOrderViolation` | A circular acquisition-order pattern observed across executions. | Potential deadlock only. Review whether the paths overlap and can run concurrently; use stress/reproduction to seek an active cycle. |
+## Defaults
 
-Never describe `LockOrderViolation` as an active deadlock. Conversely, an active
-`WaitForGraph` report is not merely a lock-order warning.
+| Setting | Default |
+| --- | --- |
+| Detector | One for the whole process. Start it before you create locks. A second `deloxide_init` in C returns `1`. For Rust, see [Calling start more than once](rust/lifecycle.md#calling-start-more-than-once). |
+| Active deadlock detection | Always on |
+| Lock-order checking | On in Rust if the feature is compiled, always off in C |
+| Logging | On in Rust if the feature is compiled, writes to `deloxide.log`. In C you pass a path, or `NULL` for no log. |
+| Stress testing | Off |
+| Callback | Rust: panics on the callback thread. C: you can pass `NULL` for no callback. |
 
-### `DeadlockInfo` fields
-
-| Field | Contents | Interpretation |
-| --- | --- | --- |
-| `source` | `WaitForGraph` or `LockOrderViolation`. | Read first; it determines the report's certainty. |
-| `thread_cycle` | Ordered Deloxide thread IDs. | For an active report, each thread waits through the cycle to the next. A potential report can name only the reporting thread. |
-| `thread_waiting_for_locks` | `(thread_id, lock_id)` pairs. | The attempted lock acquisitions that produced the report; correlate IDs with application context. |
-| `lock_order_cycle` | Optional ordered lock-ID cycle. | Present for an ordering violation and absent for an active wait-for report; it is historical ordering evidence, not a list of blocked locks. |
-| `timestamp` | ISO-8601 detection time. | Correlate with deploys, request logs, and stack captures. |
-| `verification_request` | Optional `(lock_id, thread_id)` metadata. | Preserve for tooling; normal report paths leave it `None`. |
-
-The Rust callback receives this structure directly. The C callback receives its
-JSON serialization as a borrowed NUL-terminated string that must be copied, not
-freed or retained; see the [C callback example](c-guide.md#initialization-and-callback).
-
-## Defaults and lifecycle
-
-| Setting | Default | Notes |
-| --- | --- | --- |
-| Initialization | One process-global detector | Rust `start()` and C `deloxide_init` are intended before tracked work; repeated C initialization returns `1`. |
-| Active detection | Enabled | The normal mode and the source of `WaitForGraph` reports. |
-| Lock-order checking | Off unless the `lock-order-graph` feature is compiled | Rust enables it by default when that feature is compiled; C initialization currently disables it. |
-| Logging | Off in the default build | With `logging-and-visualization`, Rust's default log path is `deloxide.log`; C passes a path to `deloxide_init`, or `NULL` to disable logging. |
-| Stress mode | Disabled | Configure before initialization and only in a `stress-test` build. |
-| Callback | Rust supplies a panic handler; C accepts `NULL` | Rust contains unwinding callback panics on its dispatcher; install an explicit bounded handoff for application policy. |
-
-There is no public process reset/shutdown lifecycle for initialization. Plan the
-detector as process-lifetime state and destroy C primitives only after their users
-have stopped.
+The detector runs until the process exits. In C, destroy a lock only when no thread uses
+it anymore.
 
 ## Supported platforms
 
 The Rust crate is tested on Linux, macOS and Windows. The C interface is tested on Linux.
 
-There are no prebuilt C libraries, so build the C library from source. The POSIX
-tracked-thread helpers require `pthread`. On Windows, register threads manually as shown
-in the [C guide](c-guide.md#tracked-threads).
+There are no prebuilt C libraries, so build the C library from source. The macros for
+tracked threads need `pthread`. On Windows, register threads yourself as shown in the
+[C guide](c-guide.md#tracked-threads).
 
-Rust has every feature. C has the tracked primitives, callbacks, thread registration,
-logging and stress controls documented in the
-[header](https://github.com/Emivvvvv/deloxide/blob/main/include/deloxide.h), but not
-lock-order checking.
+## Compared with other ways
 
-## Logs and visualization
+| Way | What it looks at | What a report means |
+| --- | --- | --- |
+| Deloxide, default | Which thread waits for which now | A real deadlock |
+| Deloxide, lock-order graph | The order of earlier locks | A possible deadlock |
+| Timeout or watchdog | Time without progress | Something is stuck, but not why |
+| Static analysis | The code | A possible problem, depends on the analysis |
 
-With `logging-and-visualization`, Deloxide writes line-delimited JSON records for
-tracked thread, lock, and condition-variable events, plus a terminal deadlock
-record. The browser viewer reconstructs the event sequence rather than reading a
-saved graph snapshot. See [Logging and Visualization](visualization.md) for the
-format, log-path behavior, flush/showcase calls, and the browser URL data-handling
-warning. The structured callback report remains the primary alert input; the view
-is supporting incident evidence.
+[Why Deloxide](comparison.md) has more about this.
 
-## Public resources
+## Links
 
 - [Rust API on docs.rs](https://docs.rs/deloxide/1.2.0/deloxide/)
-- [Public C header](https://github.com/Emivvvvv/deloxide/blob/main/include/deloxide.h)
-- [Source repository and issues](https://github.com/Emivvvvv/deloxide)
+- [C header](https://github.com/Emivvvvv/deloxide/blob/main/include/deloxide.h)
+- [Source code and issues](https://github.com/Emivvvvv/deloxide)
 - [July 2026 measurements](https://github.com/Emivvvvv/deloxide/blob/main/docs/performance/evaluation-2026-07-29.md)
 - [Microbenchmark notes](https://github.com/Emivvvvv/deloxide/blob/main/docs/performance/microbench-methodology.md)
 - [Releases](https://github.com/Emivvvvv/deloxide/releases)
 - [Changelog](https://github.com/Emivvvvv/deloxide/blob/main/CHANGELOG.md)
 - [Contributing guide](https://github.com/Emivvvvv/deloxide/blob/main/CONTRIBUTING.md)
-
-## Detection-model comparison
-
-| Approach | Evidence it uses | What a report establishes |
-| --- | --- | --- |
-| Deloxide active detector | Current waits and incompatible tracked owners | A validated active cycle among tracked operations. |
-| Deloxide lock-order graph | Historical acquisition ordering | A potential cyclic order that needs concurrency review. |
-| Lock timeout/watchdog | Elapsed time or lack of progress | A symptom requiring application-specific attribution. |
-| Static lock-order review | Code/control-flow analysis | A design-time risk, subject to analysis coverage and runtime paths. |
-
-These approaches answer different questions. Choose the one that fits your problem.

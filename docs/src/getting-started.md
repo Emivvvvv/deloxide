@@ -1,6 +1,6 @@
 # Your first diagnosis
 
-This example deliberately creates the classic two-lock cycle.
+This example creates a classic deadlock with two locks.
 
 ## 1. Start the detector
 
@@ -49,8 +49,8 @@ let second = thread::spawn(move || {
 # let _ = (first, second);
 ```
 
-The barrier makes both threads keep their first lock before requesting the
-second. Deloxide sees the active cycle and calls the callback.
+The barrier makes sure that both threads have their first lock before they ask for the
+second. Now they wait for each other, and Deloxide calls the callback.
 
 ## 3. Read the result
 
@@ -60,7 +60,8 @@ threads: [2, 3]
 waited locks: [(2, 2), (3, 1)]
 ```
 
-Fix the program by choosing one lock order and using it on every path.
+Thread 2 waits for lock 2 and thread 3 waits for lock 1. To fix it, take the locks in the
+same order in both threads.
 
 Run the complete example:
 
@@ -69,5 +70,5 @@ cargo run --example diagnose_deadlock
 ```
 
 Source: [`examples/diagnose_deadlock.rs`](https://github.com/Emivvvvv/deloxide/blob/main/examples/diagnose_deadlock.rs).
-Continue with [Reading a report](diagnosis/reports.md) for self-deadlocks, `RwLock`,
-condition variables, and missing evidence.
+Continue with [Reading a report](diagnosis/reports.md) and
+[Common hang patterns](diagnosis/patterns.md).

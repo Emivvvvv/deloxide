@@ -20,11 +20,11 @@ Deloxide::new()
     .expect("start Deloxide");
 ```
 
-Replace the synchronization on the suspicious path with Deloxide's `Mutex`,
+Replace the locks that you want to check with Deloxide's `Mutex`,
 `RwLock`, and `Condvar`. Their guards behave like familiar Rust lock guards.
-Using `deloxide::thread` also records thread lifecycle information.
+With `deloxide::thread`, the log also shows when threads start and exit.
 
-Optional Cargo features add deeper investigation tools:
+There are three optional features:
 
 ```toml
 [dependencies]
@@ -36,8 +36,8 @@ deloxide = { version = "1.2", features = [
 ```
 
 Start with the default build. Add logging when you need a timeline, lock-order
-analysis when you want to find risky acquisition patterns, and stress testing
-when a bug rarely reproduces. [Choosing a mode](choosing-a-mode.md) explains
+analysis when you want to find risky lock orders, and stress testing when a bug
+happens rarely. [Choosing a mode](choosing-a-mode.md) explains
 the difference.
 
 Rust is the primary interface. C projects can build Deloxide as a library and

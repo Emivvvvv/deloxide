@@ -290,6 +290,7 @@ typedef struct {
  *          1 if already initialized
  *         -1 if log_path contains invalid UTF-8
  *         -2 if logger initialization failed
+ *         -3 if log_path is given but the logging feature is disabled
  */
 int deloxide_init(const char* log_path, void (*callback)(const char* json_info));
 

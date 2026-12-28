@@ -1,9 +1,8 @@
 # Introduction
 
 Deloxide is a runtime deadlock detection and diagnosis toolkit for Rust, with a
-secondary C interface. It turns a hanging tracked workload into a concrete
-thread-and-lock cycle, then gives you tools to reproduce, understand, and prevent
-the same failure.
+secondary C interface. When your program hangs, it tells you which threads and locks
+block each other. It also helps you reproduce, understand and prevent the problem.
 
 The default detector follows waits between threads using Deloxide's `Mutex`,
 `RwLock`, and `Condvar`. When the current waits form a cycle, the callback receives
@@ -14,54 +13,44 @@ the participating thread IDs and the lock each thread is trying to acquire.
 3 waits for 4, owned by 2
 ```
 
-That is a `WaitForGraph` report: an active cycle observed among tracked
-synchronization. Deloxide also provides:
+That is a `WaitForGraph` report: these threads are blocked now. Deloxide also provides:
 
 - an optional lock-order graph that finds risky acquisition patterns before they
   become an active deadlock;
 - random and component-based stress modes that make rare schedules easier to
   reproduce;
-- custom callbacks that run application-defined incident handling;
+- custom callbacks, so you decide what happens with a report;
 - asynchronous event logging and an interactive visualization; and
 - C bindings for the same tracked primitives.
 
 ## Typical workflow
 
-Deloxide is designed to remain useful through the whole investigation:
+1. Replace the locks around the problem.
+2. Reproduce the hang and read the report.
+3. Add visualization if the IDs are not enough.
+4. Use lock-order analysis to find wrong lock orders earlier.
+5. Use stress testing if the deadlock happens rarely.
+6. Keep the default detector in production if your program is still fast enough.
 
-1. Replace the locks around the suspicious path.
-2. Reproduce the hang and receive an active cycle.
-3. Add visualization when the IDs alone are not enough.
-4. Use lock-order analysis to find the inversion earlier.
-5. Use stress modes when the schedule rarely manifests.
-6. Keep the default detector in production when the measured cost fits the
-   application.
-
-The Optimistic Fast Path keeps eligible uncontended Mutex and exclusive RwLock
-operations away from global graph work. The evaluation and comparisons are in the
+Most lock operations don't have to wait. For these, Deloxide uses a fast path that doesn't
+touch the global detector. The evaluation and comparisons are in the
 [Deloxide journal article](https://doi.org/10.1016/j.infsof.2026.108343)
 and the [performance chapter](production/performance.md).
 
 ## Custom callbacks
 
-The callback is part of the default detector and does not require logging. Your
-application can persist the report, export telemetry, notify an incident system,
-capture additional diagnostics, or signal a supervisor. Keep the callback
-bounded and hand slow work to an application-owned queue.
+The callback works without logging. You can save the report, send an alert or tell another
+part of your program. Keep it short and do slow work in another thread.
 
-The [lifecycle and callbacks](rust/lifecycle.md) chapter explains initialization,
-panic containment, queue handoff, and shutdown behavior with complete examples.
+The [lifecycle and callbacks](rust/lifecycle.md) chapter has examples.
 
 ## What Deloxide can observe
 
-Deloxide sees synchronization performed through its wrappers. It cannot build a
-complete cycle through raw locks, channels, I/O, another process, or a remote
-service. That is why incremental adoption should cover every lock on the
-suspected cycle, not only the line where the final thread happened to block.
+Deloxide sees only its own locks. It can't follow other locks, channels, I/O or other
+processes. So replace every lock that can be part of the problem, not only the one where
+your program hangs. See [Coverage and limitations](production/limitations.md).
 
-This manual complements [docs.rs](https://docs.rs/deloxide). It explains the
-workflow, feature choices, evidence, examples, C integration, and production
-trade-offs. Use the API documentation for exact signatures and trait details.
+This manual complements [docs.rs](https://docs.rs/deloxide). Look there for the exact types and methods.
 
 Continue with [Installation](installation.md), then run
 [Your first diagnosis](getting-started.md).

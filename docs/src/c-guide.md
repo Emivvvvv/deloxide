@@ -1,11 +1,10 @@
 # C guide
 
-Rust is Deloxide's primary interface, but C applications can use the same
-detector and tracked synchronization through `include/deloxide.h`.
+C programs can use the same detector and locks through `include/deloxide.h`.
 
 ## Build and link
 
-The C ABI is built with the library; there is no separate `c-api` feature:
+The C API is always part of the library, you don't need a feature for it:
 
 ```console
 cargo build --release
@@ -19,9 +18,8 @@ cargo build --release --features \
 ```
 
 Include `include/deloxide.h` and link the produced static or dynamic `deloxide`
-library. Exact filenames and platform libraries depend on the target. The
-repository's [`c_examples/basic_mutex.c`](https://github.com/Emivvvvv/deloxide/blob/main/c_examples/basic_mutex.c) is the
-smallest buildable example.
+library. The file names depend on your platform. The smallest example is
+[`c_examples/basic_mutex.c`](https://github.com/Emivvvvv/deloxide/blob/main/c_examples/basic_mutex.c).
 
 ## Initialization and callback
 
@@ -47,13 +45,18 @@ int main(void) {
 }
 ```
 
-The callback receives a borrowed NUL-terminated JSON string. Copy it if another
-thread must retain it; do not free it or keep the pointer after the callback
-returns. Keep callback work bounded.
+The callback receives the report as a JSON string. The string is only valid inside the
+callback, so copy it if you need it later, and don't free it. Keep the callback short.
 
-Initialization returns `0` on success and `1` if it has already run. Invalid log
-paths and logger failures use negative codes. Passing a non-null log path without
-the logging feature returns `-3`; the public header currently omits that code.
+`deloxide_init` returns:
+
+| Code | Meaning |
+| ---: | --- |
+| `0` | Success |
+| `1` | Already initialized |
+| `-1` | The log path is not valid UTF-8 |
+| `-2` | The logger could not start |
+| `-3` | You passed a log path, but the library was built without `logging-and-visualization` |
 
 ## Mutex
 
@@ -68,9 +71,8 @@ if (deloxide_unlock_mutex(mutex) != 0) return 1;
 deloxide_destroy_mutex(mutex);
 ```
 
-`LOCK_MUTEX(mutex)` and `UNLOCK_MUTEX(mutex)` provide checked convenience macros
-that terminate on failure. Destroy a mutex only after every thread has stopped
-using it.
+`LOCK_MUTEX(mutex)` and `UNLOCK_MUTEX(mutex)` are shorter. They check the result and exit
+the program on an error. Destroy a mutex only when no thread uses it anymore.
 
 ## RwLock
 
@@ -90,8 +92,8 @@ deloxide_destroy_rwlock(state);
 ```
 
 The `RWLOCK_READ`, `RWUNLOCK_READ`, `RWLOCK_WRITE`, and `RWUNLOCK_WRITE` macros
-are the shorter checked form. A thread may hold read guards for different RwLocks,
-but it must release each matching guard correctly.
+do the same for an RwLock. A thread can read more than one RwLock at the same time, but it
+must unlock each of them.
 
 ## Condition variables
 
@@ -113,14 +115,14 @@ deloxide_destroy_mutex(mutex);
 ```
 
 `deloxide_condvar_wait_timeout` returns `1` when the timeout expires and `0` when
-notified. Negative values indicate invalid handles, a mutex not held by the
-caller, or another wait failure. Notify with
+notified. Negative values are errors, for example a wrong pointer or a mutex that the thread
+doesn't hold. Wake up waiting threads with
 `deloxide_condvar_notify_one` or `deloxide_condvar_notify_all`.
 
 ## Tracked threads
 
-Any native thread using a Deloxide lock contributes synchronization events.
-Register lifecycle events when logs should also show the thread relationship:
+Deloxide locks work in every thread. If the log should also show which thread started
+which, register the start and the exit:
 
 ```c
 uintptr_t tid = deloxide_get_thread_id();
@@ -132,9 +134,9 @@ deloxide_register_thread_exit(tid);
 ```
 
 On POSIX, `DEFINE_TRACKED_THREAD(worker)` and
-`CREATE_TRACKED_THREAD(thread, worker, arg)` wrap this protocol around
-`pthread_create`. Those macros are not available on Windows; call the manual
-registration functions from the Windows thread entry point.
+`CREATE_TRACKED_THREAD(thread, worker, arg)` do this for `pthread_create`.
+Windows doesn't have these macros, so call the two functions at the start and the end of
+your thread function.
 
 ## Logging, visualization, and stress
 
@@ -144,11 +146,11 @@ with `deloxide_flush_logs`, and open it with `deloxide_showcase` or
 
 With `stress-test`, call `deloxide_enable_random_stress` or
 `deloxide_enable_component_stress` **before** `deloxide_init`.
-`deloxide_disable_stress` also only changes the pending configuration before
-initialization. Each returns `1` after C initialization, so these functions
-cannot toggle a running detector; a build without the feature returns `-1`.
-Compiling `stress-test` disables the normal early exclusive fast paths even when
-no stress mode is selected. The C initializer does not enable lock-order checking.
+`deloxide_disable_stress` turns it off again, also only before `deloxide_init`. After that
+they all return `1` and change nothing. Without the feature they return `-1`. A build with
+`stress-test` is slower even if you don't choose a mode.
 
-The C header is the exact API reference. This chapter focuses on correct
-lifecycle and common usage rather than duplicating every status-code comment.
+Lock-order analysis is not available from C.
+
+All functions and their return codes are in the
+[header](https://github.com/Emivvvvv/deloxide/blob/main/include/deloxide.h).

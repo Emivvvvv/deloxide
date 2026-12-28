@@ -1,9 +1,7 @@
-# Manage Lifecycle and Callbacks
+# Lifecycle and callbacks
 
-Initialize Deloxide once, at the process boundary, **before** instrumented
-threads begin work and before the locks whose behavior you want to diagnose are
-created. Configuration is process-wide; it is not a per-request, per-test-case,
-or per-worker service.
+Start Deloxide once, at the beginning of `main`, before you create locks and threads.
+There is one detector for the whole process.
 
 ```rust,no_run
 # extern crate deloxide;
@@ -12,81 +10,55 @@ use deloxide::{DeadlockSource, Deloxide};
 Deloxide::new()
     .callback(|report| match report.source {
         DeadlockSource::WaitForGraph => {
-            eprintln!("active tracked deadlock: {:?}", report.thread_cycle);
+            eprintln!("deadlock: {:?}", report.thread_cycle);
         }
         DeadlockSource::LockOrderViolation => {
-            eprintln!("potential lock-order cycle: {:?}", report.lock_order_cycle);
+            eprintln!("possible deadlock: {:?}", report.lock_order_cycle);
         }
     })
     .start()
-    .expect("Deloxide must start before the workload");
+    .expect("start Deloxide");
 
-// Construct tracked locks and start worker/request processing after this point.
+// Create your locks and threads after this point.
 ```
 
-`WaitForGraph` means an active, validated cycle among the detector's currently
-tracked waits and incompatible owners. `LockOrderViolation`, available with the
-optional order-graph feature, is a potential ordering risk rather than an active
-deadlock. See [Reading a Deadlock Report](../diagnosis/reports.md) for the
-triage workflow and the exact [`Deloxide`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html)
-and [`DeadlockSource`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html)
-APIs.
+[Reading a report](../diagnosis/reports.md) explains the two sources. For the exact API,
+see [`Deloxide`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html) and
+[`DeadlockSource`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html).
 
-## One detector, partial repeated-start behavior
+## Calling start more than once
 
-Deloxide keeps a global detector for the process. Calling
-[`Deloxide::start`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.start)
-does not create an isolated detector or reject a call merely because one start
-already completed. A later call still runs initialization and, assuming any
-requested logger can be constructed, normally returns `Ok(())`. Its effects are
-deliberately not an all-or-nothing reconfiguration:
+You can't stop, reset or reconfigure a running detector. A second
+[`start`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.start) also
+returns `Ok(())`, but it changes only some of the settings:
 
-- The callback uses a `OnceLock`; the first callback successfully installed in
-  the process handles later reports. A later builder's callback is not installed.
-- With `logging-and-visualization`, the global logger has its own `OnceLock`.
-  The first logger successfully installed receives later events. An earlier
-  `no_logging()` start leaves that slot empty, so a later start can install the
-  first logger. Once installed, a later log path does not replace it and its
-  file is not opened. If opening the first log file fails, `start()` returns an
-  error and logging can be started again.
-- With `lock-order-graph`, a later start with checking enabled creates or replaces
-  the detector's order graph with a new graph. A later start with checking
-  disabled does not remove an order graph that already exists.
-- With `stress-test`, every start overwrites the process-wide stress mode and
-  stress configuration, including overwriting them with the builder defaults.
+| Setting | What a later `start` does |
+| --- | --- |
+| Callback | Nothing. The first callback stays. |
+| Log file | Nothing. The first log file stays and the new one is not opened. If there is no logger yet, because the first start used `no_logging()` or could not open its file, a later start can still add one. |
+| Lock-order graph | With checking enabled, it starts again with an empty graph. With checking disabled, an existing graph stays. |
+| Stress mode and its configuration | Always replaced, also by the defaults. |
 
-Existing ownership, wait, and other detector state is not cleared as one coherent
-reset while those feature-specific fields change. Repeated starts are therefore
-partial, unsupported reconfiguration, not a reliable reset or runtime toggle.
-Initialize once before instrumented work and use a separate process when a clean
-configuration or detector state is required. There is deliberately no public
-shutdown, reset, or reconfigure API in this guidance.
+The locks and waits that are already tracked stay as they are. If the log file can't be
+opened, `start` returns an error.
 
-This matters in tests. Put cases requiring different Deloxide configurations in
-separate test processes (for example, separate integration-test binaries or
-separate `cargo test --test name` invocations), rather than parallel tests in one
-process. A test that installs the default callback can affect every later test in
-that binary.
+If you need another configuration, use another process. This matters for tests: put
+tests with different configurations into different test files, because Cargo runs each
+file in `tests/` as its own process. All tests in one file share the same callback.
 
-The default callback panics with the report, but callback execution is isolated;
-choose an explicit callback for application policy instead of assuming that
-default behavior terminates the process.
+## Tracked threads
 
-## Use tracked thread entry points
+[`deloxide::thread`](https://docs.rs/deloxide/1.2.0/deloxide/thread/index.html) has tracked
+versions of:
 
-[`deloxide::thread`](https://docs.rs/deloxide/1.2.0/deloxide/thread/index.html)
-re-exports common `std::thread` items such as `JoinHandle`, `current`, `sleep`,
-`park`, and `yield_now`. It provides tracked versions of:
-
-- [`thread::spawn`](https://docs.rs/deloxide/1.2.0/deloxide/thread/fn.spawn.html),
+- [`thread::spawn`](https://docs.rs/deloxide/1.2.0/deloxide/thread/fn.spawn.html);
 - [`thread::Builder`](https://docs.rs/deloxide/1.2.0/deloxide/thread/struct.Builder.html)
-  with `spawn`, and
+  with `spawn`; and
 - [`Builder::spawn_scoped`](https://docs.rs/deloxide/1.2.0/deloxide/thread/struct.Builder.html#method.spawn_scoped).
 
-These helpers register thread creation and exit. On creation they retain the
-parent's Deloxide thread ID; with logging enabled, that parent/child information
-is emitted with the thread-spawn event so a log can relate a worker to its
-creator.
+They tell the detector when a thread starts and exits. With logging, the log also shows
+which thread created which. Other common items such as `JoinHandle`, `current`, `sleep`,
+`park` and `yield_now` are the ones from `std::thread`.
 
 ```rust,no_run
 # extern crate deloxide;
@@ -95,46 +67,38 @@ use deloxide::thread;
 let named = thread::Builder::new()
     .name("indexer".to_owned())
     .spawn(|| 42)
-    .expect("worker creation");
-assert_eq!(named.join().expect("worker result"), 42);
+    .expect("create thread");
+assert_eq!(named.join().expect("thread result"), 42);
 
 let value = 0;
 thread::scope(|scope| {
-    // `scope.spawn` is std's scoped spawn; use the tracked Builder helper here.
+    // `scope.spawn` is the one from std, so use the Builder here.
     thread::Builder::new()
         .spawn_scoped(scope, || assert_eq!(value, 0))
-        .expect("scoped worker creation")
+        .expect("create scoped thread")
         .join()
-        .expect("scoped worker result");
+        .expect("scoped thread result");
 });
 ```
 
-[`thread::scope`](https://docs.rs/deloxide/1.2.0/deloxide/thread/fn.scope.html)
-provides the standard scoped-thread boundary, but its `Scope` is the standard
-library type. Therefore `scope.spawn(...)` is an ordinary scoped spawn; use
-`thread::Builder::spawn_scoped(scope, ...)` when creation/exit tracking matters.
+[`thread::scope`](https://docs.rs/deloxide/1.2.0/deloxide/thread/fn.scope.html) gives you
+the `Scope` of the standard library. So `scope.spawn(...)` works, but it doesn't record
+when the thread starts and exits.
 
-Ordinary `std::thread::spawn` does not make the detector blind to every operation
-inside that thread: a standard thread that locks a Deloxide `Mutex`, `RwLock`, or
-uses a compatible Deloxide `Condvar` still runs the wrapper code, so supported
-lock waits and acquisitions can be observed. What it lacks is the tracked
-thread's spawn/exit registration and parent/child log relationship. Ordinary
-threads also do not make `std::sync` or `parking_lot` locks observable; migrate
-those lock instances separately.
+You don't have to use these functions. Deloxide locks also work in threads created with
+`std::thread::spawn`, and their deadlocks are found. You only lose the start and exit
+records.
 
-## Keep callbacks an alert handoff
+## Writing a callback
 
-Deloxide queues callbacks to one background dispatcher thread rather than running
-them on the thread that detected the finding. A panic from one callback invocation
-is caught, reported to stderr, and does not stop that dispatcher from handling a
-later report. That isolation is useful, but it is not permission to do recovery
-work in the callback: callbacks are serialized, and a callback can still block on
-an application lock, do slow I/O, or delay every subsequent report.
+Callbacks run one after another on their own thread, not on the thread that found the
+deadlock. If a callback panics, the panic is printed to stderr and the next report still
+arrives. The default callback panics with the report, so it prints the report but
+doesn't stop your program. Set your own callback if you want something else.
 
-Keep the handler bounded and nonblocking. Copy or move the
-[`DeadlockInfo`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html)
-into a bounded queue with `try_send`, count overload, and let a separate
-supervisor persist, page, or capture diagnostics.
+Keep the callback short. If it does slow work, the next report waits. If it locks
+something that is part of the deadlock, it blocks forever. The easiest way is to send
+the report to another thread and do the work there:
 
 ```rust,no_run
 # extern crate deloxide;
@@ -151,17 +115,19 @@ let callback_dropped = Arc::clone(&dropped);
 
 Deloxide::new()
     .callback(move |report| {
+        // Never blocks. A full or closed queue drops the report and counts it.
         if reports_tx.try_send(report).is_err() {
             callback_dropped.fetch_add(1, Ordering::Relaxed);
         }
     })
     .start()
-    .expect("detector initialization");
+    .expect("start Deloxide");
 
-let _supervisor_inputs = (reports_rx, dropped);
+// Another thread reads reports_rx and saves the reports or sends an alert.
+let _ = (reports_rx, dropped);
 ```
 
-The process may exit, abort, or be terminated before a queued callback, a log
-write, or the supervising task completes. Do not make process termination from a
-callback your evidence-preservation strategy; persist or export what you need on
-the normal incident path, and test that path independently.
+Choose a queue size that fits your program and look at the counter from time to time.
+
+If the process exits or is killed first, a waiting callback or log write may never
+finish. Save what you need before you exit the process.

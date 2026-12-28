@@ -1,24 +1,35 @@
-# Reading a Deadlock Report
+# Reading a report
 
-The callback receives a [`DeadlockInfo`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html) value. Start with [`source`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.source): it decides whether the report describes a blocked cycle now or an ordering risk observed earlier.
+Your callback receives a
+[`DeadlockInfo`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html). Look at
+[`source`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.source)
+first. It tells you which kind of report you have.
 
-- [`DeadlockSource::WaitForGraph`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html#variant.WaitForGraph) is an **active, validated wait-for cycle**. Treat it as an incident: the listed threads are blocked on incompatible owners in the detector's current snapshot.
-- [`DeadlockSource::LockOrderViolation`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html#variant.LockOrderViolation) is a **potential lock-order violation**. It says executions have established a circular ordering rule, not that those threads are currently stuck. Reproduce and decide whether the paths can overlap before escalating it as an outage.
+## Active and possible deadlocks
 
-## Field-by-field procedure
+- [`WaitForGraph`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html#variant.WaitForGraph)
+  is an **active deadlock**. The threads in the report are blocked right now and wait for
+  each other. Deloxide checks the whole cycle again before it sends the report.
+- [`LockOrderViolation`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html#variant.LockOrderViolation)
+  is a **possible deadlock**. Your program took the same locks in different orders. No
+  thread has to be blocked, but it can happen with another timing. You only get this
+  report with the [`lock-order-graph`](lock-order.md) feature.
+
+## Fields
 
 | Field | What it contains | How to use it |
 | --- | --- | --- |
-| [`source`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.source) | The detector that emitted the finding. | Always inspect first; it determines the confidence and triage path. |
-| [`thread_cycle`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.thread_cycle) | Ordered thread IDs. For an active wait-for report, each thread waits on the next thread and the final thread waits on the first. For a lock-order report it is only the thread that completed the suspicious acquisition. | Use it to attach request IDs, worker names, and stack captures. It is primary evidence only for `WaitForGraph`. |
-| [`thread_waiting_for_locks`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.thread_waiting_for_locks) | `(thread_id, lock_id)` pairs for the attempted acquisition that led to the report. | For each cycle thread, locate that lock wrapper and confirm which guard is still live. This is the most direct route from IDs to source sites. |
-| [`lock_order_cycle`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.lock_order_cycle) | `None` for a wait-for report; the ordered lock cycle for a lock-order violation. | Source-specific evidence. Read `A, B, C, A` as “A was held before B, B before C, and C before A” across observed acquisitions. Do not read it as a set of currently blocked locks. |
-| [`timestamp`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.timestamp) | An ISO-8601 detection timestamp. | Correlate with request logs, deploys, and traces. It timestamps observation, not necessarily the first moment an application stopped making progress. |
-| [`verification_request`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.verification_request) | Optional `(lock_id, thread_id)` verification metadata. | Preserve it verbatim for tooling. Current normal report paths leave it `None`; do not require it to diagnose either source. |
+| [`source`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.source) | `WaitForGraph` or `LockOrderViolation` | Read it first. |
+| [`thread_cycle`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.thread_cycle) | Thread IDs. In an active deadlock each thread waits for the next one, and the last one waits for the first. In a lock-order report it is only the thread that took the last lock. | Find these threads in your logs and stack traces. |
+| [`thread_waiting_for_locks`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.thread_waiting_for_locks) | Pairs of `(thread_id, lock_id)`: which thread wanted which lock | Find these locks in your code and check who still holds a guard. |
+| [`lock_order_cycle`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.lock_order_cycle) | `None` for an active deadlock. For a lock-order report, the locks in a circle. | Read `A, B, C, A` as "A was held before B, B before C, and C before A". These locks don't have to be blocked now. |
+| [`timestamp`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.timestamp) | When Deloxide found it, in ISO 8601 | Compare it with your other logs. The threads can be blocked a bit longer than that. |
+| [`verification_request`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html#structfield.verification_request) | An optional `(lock_id, thread_id)` | Normally `None`. You don't need it to read a report. |
 
-The ordered cycle is deliberately directional. Given `thread_cycle: [101, 202]` and `thread_waiting_for_locks: [(101, 17), (202, 42)]`, investigate: thread 101 is waiting for 17, held incompatibly by 202; thread 202 is waiting for 42, held incompatibly by 101. The same list is not a claim that the IDs are sorted, or that every holder of a shared lock must be in the cycle.
+The IDs in `thread_cycle` are in the order of the waits, not sorted. If many threads read
+the same `RwLock`, only the ones in the cycle are listed.
 
-## Example: active wait-for report
+## Example: active deadlock
 
 ```text
 source: WaitForGraph
@@ -29,9 +40,14 @@ timestamp: "2026-07-29T09:41:12.807Z"
 verification_request: None
 ```
 
-This is an active deadlock report. Capture the two thread stacks, then search the lock construction sites for IDs 17 and 42 in the optional event log. The likely shape is 101 holding 42 while requesting 17, and 202 holding 17 while requesting 42. Fix the overlapping critical sections or establish one acquisition order; see [two-Mutex inversion](patterns.md#two-mutex-inversion).
+Thread 101 waits for lock 17, which thread 202 holds. Thread 202 waits for lock 42, which
+thread 101 holds.
 
-## Example: potential lock-order report
+Look at the stacks of both threads. If logging is enabled, the log shows where locks 17
+and 42 were used. To fix it, take the two locks in the same order everywhere, or don't
+hold both at the same time. See [two-Mutex inversion](patterns.md#two-mutex-inversion).
+
+## Example: possible deadlock
 
 ```text
 source: LockOrderViolation
@@ -42,38 +58,19 @@ timestamp: "2026-07-29T09:48:33.042Z"
 verification_request: None
 ```
 
-This is not proof that 202 is blocked. It means prior execution recorded 17 before 42, while this acquisition, holding 42 and requesting 17, closes the historical cycle. Inspect both paths, determine whether they run concurrently and share the same lock instances, then use the [lock-order workflow](lock-order.md). If the overlap is real, use [stress testing](stress-testing.md) to seek an active `WaitForGraph` report; absence of one in a finite run does not make the ordering safe.
+Earlier, a thread took 42 while it held 17. Now thread 202 holds 42 and wants 17. Thread
+202 is not necessarily blocked.
 
-## Keep the callback small
+Find both places in the code and check if they can run at the same time. The
+[lock-order page](lock-order.md) has the steps. You can also try
+[stress testing](stress-testing.md) to make the real deadlock happen. If it doesn't
+happen, the order can still be wrong.
 
-Register a handler with [`Deloxide::callback`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.callback), but treat it as an alert handoff, not a recovery transaction. Deloxide dispatches callbacks away from the detecting thread, yet a callback that waits on application locks, performs slow network I/O, or invokes a complex shutdown path can still delay later notifications or compound an incident. Move `DeadlockInfo` into a bounded incident queue with a nonblocking send, record overload without taking an application lock, and return.
+## What to do in the callback
 
-```rust,no_run
-# extern crate deloxide;
-use deloxide::{DeadlockInfo, Deloxide};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-    mpsc,
-};
+Print or save the report, or send it to another thread. Don't do slow work and don't take
+locks of your program there. [Writing a callback](../rust/lifecycle.md#writing-a-callback)
+has an example.
 
-let (reports_tx, reports_rx) = mpsc::sync_channel::<DeadlockInfo>(64);
-let dropped_reports = Arc::new(AtomicU64::new(0));
-let callback_drops = Arc::clone(&dropped_reports);
-Deloxide::new()
-    .callback(move |info| {
-        if reports_tx.try_send(info).is_err() {
-            // Counts a full queue or disconnected receiver without blocking.
-            callback_drops.fetch_add(1, Ordering::Relaxed);
-        }
-    })
-    .start()
-    .expect("detector initialization");
-
-// A separate supervisory task can correlate, persist, or page on reports_rx.
-let _ = (reports_rx, dropped_reports);
-```
-
-`try_send` deliberately applies no backpressure to the callback. If the queue is full or its receiver has gone away, this example drops that report and increments a counter; production alerting should monitor the counter and size the queue for its incident burst budget. The supervisor may perform slower persistence and network work, provided it does not need an implicated application lock.
-
-If logging is enabled, [`Deloxide::with_log`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.with_log) and [`showcase_this`](https://docs.rs/deloxide/1.2.0/deloxide/fn.showcase_this.html) can provide the event history. The structured callback payload remains the authoritative alert input; the visualization is supporting evidence.
+If logging is enabled, you can also open the [timeline](../visualization.md) to see how
+the threads got there.

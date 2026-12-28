@@ -1,11 +1,10 @@
 ## Change
 
-Describe the user-visible behavior and scope.
+What does this change, and why?
 
-## Evidence
+## Checks
 
-- [ ] A focused regression failed before the fix and passes afterward.
-- [ ] Formatting, Clippy, and relevant focused tests pass.
-- [ ] Documentation and C ABI impact are addressed.
-- [ ] Fast-path changes include repeated microbenchmark evidence.
-- [ ] No unsupported absolute performance or correctness claims were added.
+- [ ] For a bug fix, there is a test that fails without the fix.
+- [ ] Formatting, Clippy and the tests pass.
+- [ ] The docs and the C API are updated if needed.
+- [ ] For changes to lock operations, the benchmarks were run before and after.

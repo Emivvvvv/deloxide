@@ -41,7 +41,7 @@ and `Condvar` wrappers, then initialize the detector once.
 - **Instant active detection:** validates wait-for cycles when they occur, without
   waiting for a polling interval.
 - **Custom callbacks:** run your own application logic when a deadlock is found,
-  such as recording diagnostics, notifying a supervisor, or sending an alert.
+  such as saving the report or sending an alert.
 - **Interactive visualization:** inspect the event timeline and thread-lock graph
   in a browser.
 - **Lock-order analysis:** find acquisition-order risks before they become active
@@ -87,7 +87,7 @@ detection-model differences behind the table.
 deloxide = "1.2"
 ```
 
-Initialize once before the tracked workload:
+Start it once, before you create locks and threads:
 
 ```rust
 use deloxide::{DeadlockSource, Deloxide};
@@ -106,13 +106,11 @@ Deloxide::new()
     .expect("start Deloxide");
 ```
 
-The callback is application-controlled. It can record the report, export
-telemetry, notify an incident system, capture additional diagnostics, or signal a
-supervisor. Keep slow work outside the callback by handing the report to an
-application-owned queue.
+You decide what the callback does. It can save the report, send an alert or tell another
+part of your program. Keep it short and do slow work in another thread.
 
-Then use Deloxide locks where the competing paths meet. An opposite-order cycle
-produces evidence like:
+Then use Deloxide locks in the part of your program that you want to check. A deadlock
+gives a report like this:
 
 ```text
 source: WaitForGraph
@@ -150,15 +148,15 @@ has the full tables and a later run with Deloxide 1.1.0.
 
 | Mode | Enable | Use it for |
 | --- | --- | --- |
-| Active wait-for detection | Default | Report a current validated cycle |
-| Custom callback | Default | Run application-defined incident handling |
-| Logging and visualization | `logging-and-visualization` | Reconstruct the tracked event timeline |
-| Lock-order analysis | `lock-order-graph` | Find potential acquisition-order risks |
-| Random stress | `stress-test` + `with_random_stress()` | Broad schedule perturbation |
-| Component stress | `stress-test` + `with_component_stress()` | Targeted reproduction delays |
+| Active wait-for detection | Default | Report threads that block each other now |
+| Custom callback | Default | Decide what happens with a report |
+| Logging and visualization | `logging-and-visualization` | See how the threads got there |
+| Lock-order analysis | `lock-order-graph` | Find risky lock orders |
+| Random stress | `stress-test` + `with_random_stress()` | Make rare deadlocks happen more often |
+| Component stress | `stress-test` + `with_component_stress()` | The same, but only around related locks |
 
-`WaitForGraph` is active evidence. `LockOrderViolation` is a potential historical
-risk; it does not mean threads are blocked now.
+`WaitForGraph` means that threads are blocked now. `LockOrderViolation` means that they
+could be with another timing.
 
 ## Rust first, C supported
 

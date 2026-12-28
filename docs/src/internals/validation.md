@@ -1,126 +1,90 @@
-# Validation and False-Positive Controls
+# Validation
 
-A path returned by graph traversal is a candidate, not yet a report. Deloxide
-converts it to active wait-for evidence only through this detector-held sequence:
+A cycle in the graph is only a candidate. Deloxide checks it before you get a report, while
+it holds the detector mutex:
 
 ```text
-candidate cycle
-  -> inspect every edge
-  -> compare wait intent with current incompatible owners
-  -> repair stale edges
-  -> retain a replacement current cycle when found
-  -> dispatch only validated active evidence
+cycle found
+  -> read the current owners again
+  -> check every edge
+  -> if an edge is old, update the graph and look again
+  -> report only a cycle that is still there
 ```
 
-The implementation is in `src/core/detector/wait.rs`; report extraction and
-dispatch are in `deadlock_handling.rs`.
+The checks are in `src/core/detector/wait.rs`. The report is created in
+`deadlock_handling.rs`.
 
-## Validate the complete cycle
+## Checking the cycle
 
-For each source thread in the candidate, the validator takes the next thread
-cyclically as the target. The edge is current only when:
+First the detector reads the owner of every lock in the cycle again. A thread that released
+its lock without seeing a waiter doesn't tell the detector, so the stored owner can be old.
 
-1. the source still has a mode-aware wait intent;
-2. that intent still names its current lock and mode; and
-3. resolving current incompatible owners for the intent still includes the
-   target.
+Then it looks at every thread in the cycle and the next one. The edge is correct if the thread
+still waits for a lock, and the next thread still blocks this wait.
 
-The detector reads the owner atomic of every waited lock again before this
-comparison. An owner that released its lock without seeing a waiter doesn't tell the
-detector, so the recorded owner can be outdated.
+All edges must be correct. One old edge is enough to drop the cycle.
 
-Every edge must pass. A current last edge cannot rescue an older stale edge, and
-the validator does not accept a candidate merely because the direct WFG still
-contains old adjacency.
+What blocks a wait depends on the mode. A read is blocked by the writer, or by a waiting
+writer that stops new readers. A write is blocked by the writer and by every reader, also by
+its own thread. Two readers never block each other.
 
-Mode matters during this comparison. A read wait is valid against the
-current writer, or against a waiting writer that blocks new readers. A write wait can be valid against the writer or any counted
-reader, including the waiting thread itself during a blocking upgrade. Shared
-readers never conflict with one another.
+## If an edge is old
 
-## Repair before giving up
+`validated_deadlock_info` then updates the waiters of every lock in the cycle. For each waiter
+it removes the old edges, finds who blocks it now and adds the new edges. If this shows
+another cycle, that one is checked in the same way. Only then the `DeadlockInfo` is created.
 
-When any candidate edge is stale, `validated_deadlock_info` collects the locks
-named by the surviving candidate intents. For each distinct lock it refreshes all
-threads in the reverse waiter index:
+So an old cycle is dropped, and a real one that appears instead is still found. If there are
+many cycles at the same time, not all of them are reported.
 
-- clear that waiter's derived outgoing edges;
-- resolve the waiter's current incompatible owners;
-- rebuild all applicable dependencies; and
-- remember the first replacement candidate without stopping graph maintenance.
+## Cases that could look like a deadlock
 
-If refresh finds a candidate, that replacement also receives complete-cycle
-validation. Only then is `DeadlockInfo` created. A stale sampled cycle is therefore
-discarded, while a different cycle exposed by current ownership can be retained.
-The operation does not promise to enumerate every simultaneous cycle, and repair
-is scoped to locks recoverable from the stale candidate's remaining intents.
+### Threads that share a read lock
 
-## Controls for known false-positive shapes
+If all threads of a cycle hold the same exclusive lock, the cycle is impossible, because only
+one thread can hold it. Such a cycle is dropped. Many threads can hold the same read lock, so
+read locks don't count for this rule.
 
-### Shared RwLock reads are not mutual exclusion
+### A lock that moved to another thread
 
-The common-lock filter can discard an impossible sampled cycle when every
-participant is said to hold the same mutually exclusive lock. It explicitly
-removes any lock present in the RwLock reader map from that proof: several threads
-can legitimately hold a shared read at the same time, so a common read cannot make
-the cycle impossible.
+The edge of a waiting thread can point to the old owner. What the thread waits for is always
+right, so the edge is made again from the current owner or readers.
 
-### Stale owners are re-resolved
+### More than one cycle
 
-An unchanged intent is authoritative about what operation is blocked; its direct
-target is not. Ownership handoff refresh derives the target again from the current
-Mutex owner, RwLock writer, or counted readers. Complete validation repeats that
-comparison for all candidate edges.
+Adding a wait and updating a lock can both find a cycle in the middle of the work. They
+remember the first one and still finish, so no old edge is left behind.
 
-### Partial maintenance does not stop at the first cycle
+### Notify from another thread
 
-Both wait registration across multiple owners and lock refresh across multiple
-waiters retain the first candidate but continue updating the rest of the graph.
-This prevents the first discovered cycle from leaving later owners or waiters with
-unrepaired edges.
-
-### Condvar notification does not invent an owner
-
-Notification marks selected threads as woken. Their Mutex wait is derived from the
-detector's actual current Mutex owner when that owner blocks. The notifier is only the source of the
-notify event; it is never guessed to own the mutex. After physical reacquisition,
-the waiting thread publishes itself and completes normal Mutex ownership before
-Condvar cleanup.
+A notify wakes up a thread, but the thread that called it doesn't own the Mutex because of
+that. A sleeping thread waits for the real owner of its Mutex, and only while that owner is
+blocked. When it gets the Mutex back, it becomes the owner itself.
 
 ## Limits of validation
 
-The owner and the slow-waiter count of a lock are separate atomics, so the detector can't
-read both in one step. It reads the owners again before a report instead. Threads in a
+The owner and the number of slow waiters of a lock are two separate atomics, so the detector
+can't read both in one step. It reads the owners again before a report instead. Threads in a
 real deadlock are blocked, so their locks can't change during this check.
 
-Locks and threads that don't use Deloxide are not part of the validation. See
+Locks and threads that don't use Deloxide are not part of the check. See
 [Coverage and limitations](../production/limitations.md).
 
-When a thread exits, its graph edges are removed, but some Condvar and wait records can
-stay in the detector.
+When a thread exits, its edges are removed, but some Condvar and wait records can stay in the
+detector.
 
-## Keep lock-order certainty separate
-
-The optional lock-order graph asks whether observed historical acquisitions form
-a `Lock -> Lock` cycle. Such a finding is labeled
-`DeadlockSource::LockOrderViolation`: it is a potential ordering risk and does not
-pass through active wait-cycle validation. A default
-`DeadlockSource::WaitForGraph` report, by contrast, is dispatched only after the
-complete current dependency cycle validates.
-
-Use that distinction when responding: preserve a WFG report as active evidence;
-triage a lock-order cycle as a development warning that still needs a feasible
-concurrent schedule.
+Lock-order reports don't use these checks, because no thread has to be blocked for them. See
+[Active and possible deadlocks](../diagnosis/reports.md#active-and-possible-deadlocks).
 
 ## How this is tested
 
-Tests for active deadlocks only accept a `WaitForGraph` report. Programs without a
-deadlock must finish and must not produce a report.
+Tests for active deadlocks only accept a `WaitForGraph` report. Programs without a deadlock
+must finish and must not produce a report.
 
-`tests/random_programs.rs` runs small random programs with fixed seeds. Every
-program must either finish or be reported as an active deadlock, but not both.
-`tests/contention_no_deadlock.rs` checks for false reports when many threads use the
-same locks.
+`tests/random_programs.rs` runs small random programs with fixed seeds. Every program must
+either finish or be reported as an active deadlock, but not both.
+`tests/contention_no_deadlock.rs` checks for false reports when many threads use the same
+locks.
 
-CI runs the tests for every feature combination on Linux, and for the default and
-all-feature builds on macOS and Windows.
+CI runs the tests for every feature combination on Linux, and for the default and all-feature
+builds on macOS and Windows.
