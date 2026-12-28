@@ -8,7 +8,7 @@ use crate::core::detector::GLOBAL_DETECTOR;
 use crate::core::detector::deadlock_handling;
 use crate::core::logger;
 use crate::core::types::{CondvarId, DeadlockInfo, LockId, ThreadId};
-use crate::core::{Detector, Events, WaitIntent, WaitMode, get_current_thread_id};
+use crate::core::{Detector, Events, get_current_thread_id};
 use std::collections::VecDeque;
 
 impl Detector {
@@ -45,8 +45,8 @@ impl Detector {
     /// Register the beginning of a condvar wait operation
     ///
     /// This method is called when a thread begins waiting on a condition variable.
-    /// It tracks which threads are waiting on which condvars and which mutex they
-    /// will need to reacquire.
+    /// It releases the mutex and tracks which threads are waiting on which condvars
+    /// and which mutex they will need to reacquire.
     ///
     /// # Arguments
     /// * `thread_id` - ID of the thread beginning to wait
@@ -66,6 +66,11 @@ impl Detector {
             .insert(thread_id, (condvar_id, mutex_id));
 
         logger::log_interaction_event(thread_id, condvar_id, Events::CondvarWaitBegin);
+
+        // The mutex is released while sleeping, but we may still hold other
+        // mutexes that sleeping threads need back
+        self.release_mutex(thread_id, mutex_id);
+        self.link_condvar_waiters(thread_id);
     }
 
     /// Register a condvar notify_one operation
@@ -87,8 +92,11 @@ impl Detector {
         {
             // Mark as woken (for diagnostics)
             self.cv_woken.insert(waiter_thread);
-            let deadlocks = self.on_mutex_attempt_synthetic_immediate(waiter_thread, mutex_id);
-            (Some((waiter_thread, mutex_id)), deadlocks)
+            let deadlocks = self.check_reacquire_order(waiter_thread, mutex_id);
+            (
+                Some((waiter_thread, mutex_id)),
+                deadlocks.into_iter().collect(),
+            )
         } else {
             (None, Vec::new())
         };
@@ -137,8 +145,7 @@ impl Detector {
         for (waiter_thread, mutex_id) in &waiters_to_wake {
             // Mark as woken (for diagnostics)
             self.cv_woken.insert(*waiter_thread);
-            let deadlocks = self.on_mutex_attempt_synthetic_immediate(*waiter_thread, *mutex_id);
-            all_deadlocks.extend(deadlocks);
+            all_deadlocks.extend(self.check_reacquire_order(*waiter_thread, *mutex_id));
         }
 
         // Log the notify event - for notify_all, we log the first woken thread (if any)
@@ -182,56 +189,25 @@ impl Detector {
         // Note: CondvarWaitEnd is now logged at a higher level after MutexAcquired
     }
 
-    /// Synthetic mutex attempt for condvar operations (immediate processing)
+    /// Check lock order for the mutex a woken thread is going to reacquire
+    ///
+    /// Wait-for edges are not created here, `link_condvar_waiters` handles them
+    /// when the owner of the mutex blocks.
     ///
     /// # Arguments
-    /// * `thread_id` - ID of the thread attempting to acquire the mutex
-    /// * `lock_id` - ID of the mutex being attempted
-    ///
-    /// # Note
-    /// This method does NOT attempt actual lock acquisition - it only sets up
-    /// wait-for edges and performs cycle detection. The actual acquisition will
-    /// happen when the woken thread calls the mutex wrapper's lock() method.
-    fn on_mutex_attempt_synthetic_immediate(
+    /// * `thread_id` - ID of the woken thread
+    /// * `lock_id` - ID of the mutex being reacquired
+    #[cfg_attr(not(feature = "lock-order-graph"), allow(unused_variables))]
+    fn check_reacquire_order(
         &mut self,
         thread_id: ThreadId,
         lock_id: LockId,
-    ) -> Vec<DeadlockInfo> {
-        let mut deadlocks = Vec::new();
-
-        // Check for lock order violations (only if graph exists and holding other locks)
+    ) -> Option<DeadlockInfo> {
         #[cfg(feature = "lock-order-graph")]
-        let lock_order_violation = if self.lock_order_graph.is_some()
-            && self.thread_holds.get(&thread_id).map_or(0, |h| h.len()) >= 1
-        {
-            self.check_lock_order_violation(thread_id, lock_id)
-        } else {
-            None
-        };
-        #[cfg(not(feature = "lock-order-graph"))]
-        let _lock_order_violation: Option<Vec<LockId>> = None;
-
-        if self.mutex_owners.contains_key(&lock_id)
-            && let Some(cycle) =
-                self.register_wait(thread_id, WaitIntent::new(lock_id, WaitMode::Mutex))
-        {
-            let filtered_cycle = self.filter_cycle_by_common_locks(&cycle);
-
-            if !filtered_cycle.is_empty()
-                && let Some(info) = self.validated_deadlock_info(cycle)
-            {
-                deadlocks.push(info);
-            }
+        if let Some(lock_cycle) = self.check_lock_order_violation(thread_id, lock_id) {
+            return Some(self.extract_lock_order_violation_info(thread_id, lock_id, lock_cycle));
         }
-
-        // Report lock order violation if detected
-        #[cfg(feature = "lock-order-graph")]
-        if let Some(lock_cycle) = lock_order_violation {
-            deadlocks.push(self.extract_lock_order_violation_info(thread_id, lock_id, lock_cycle));
-        }
-
-        // Keep thread in cv_woken set - it will be cleared when actual acquisition happens
-        deadlocks
+        None
     }
 }
 
@@ -322,6 +298,58 @@ mod tests {
         assert!(detector.cv_waiters[&20].is_empty());
         assert!(!detector.thread_wait_cv.contains_key(&1));
         assert!(!detector.cv_woken.contains(&1));
+    }
+
+    #[test]
+    fn unlocked_notify_keeps_waiter_dependency() {
+        let mut detector = Detector::new();
+        detector.create_condvar(20);
+        detector.complete_acquire(1, 30);
+        detector.begin_wait(1, 20, 10);
+
+        // Nobody holds the mutex here, the notifier locks it later
+        detector.notify_one(20, 2);
+        detector.complete_acquire(2, 10);
+
+        assert!(detector.acquire_slow(2, 30, None).is_some());
+    }
+
+    #[test]
+    fn sleeping_waiter_is_linked_only_while_mutex_owner_is_blocked() {
+        let mut detector = Detector::new();
+        detector.create_condvar(20);
+        detector.begin_wait(1, 20, 10);
+
+        detector.complete_acquire(2, 10);
+        assert!(detector.wait_for_graph.outgoing(1).is_empty());
+
+        detector.complete_acquire(3, 30);
+        assert!(detector.acquire_slow(2, 30, None).is_none());
+        assert_eq!(detector.wait_for_graph.outgoing(1), vec![2]);
+
+        detector.release_mutex(3, 30);
+        detector.complete_acquire(2, 30);
+        detector.release_mutex(2, 10);
+        assert!(!detector.thread_waits_for.contains_key(&1));
+    }
+
+    #[test]
+    fn chained_condvar_waiters_are_reported() {
+        let mut detector = Detector::new();
+        detector.create_condvar(20);
+        detector.create_condvar(21);
+
+        // T1 holds 30 and needs 10 back, T2 holds 10 and needs 11 back
+        detector.complete_acquire(1, 30);
+        detector.begin_wait(1, 20, 10);
+        detector.complete_acquire(2, 10);
+        detector.begin_wait(2, 21, 11);
+
+        // T3 owns 11 and closes the cycle
+        detector.complete_acquire(3, 11);
+        let cycle = detector.acquire_slow(3, 30, Some(1)).expect("cycle");
+        assert_eq!(cycle.len(), 3);
+        assert!(detector.validated_deadlock_info(cycle).is_some());
     }
 
     #[test]

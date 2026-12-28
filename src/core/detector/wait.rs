@@ -50,6 +50,7 @@ impl Detector {
         thread_id: ThreadId,
         intent: WaitIntent,
     ) -> Option<Vec<ThreadId>> {
+        self.link_condvar_waiters(thread_id);
         self.set_wait_intent(thread_id, intent);
         let owners = self.incompatible_owners(thread_id, intent);
         let mut detected_cycle = None;
@@ -61,6 +62,55 @@ impl Detector {
             }
         }
         detected_cycle
+    }
+
+    /// Link condvar waiters to the thread that owns their mutex
+    ///
+    /// A condvar waiter can't continue without getting its mutex back, even if
+    /// it is still asleep. So when the owner of that mutex blocks, the waiter is
+    /// blocked by it too. We only do this when the owner blocks to keep lock
+    /// operations cheap when there are many sleeping threads.
+    ///
+    /// # Arguments
+    /// * `owner_id` - ID of the thread that is about to block
+    pub(crate) fn link_condvar_waiters(&mut self, owner_id: ThreadId) {
+        if !self.thread_holds.contains_key(&owner_id) {
+            return;
+        }
+
+        let waiters: Vec<_> = self
+            .thread_wait_cv
+            .iter()
+            .filter(|&(&waiter, (_, mutex_id))| {
+                waiter != owner_id && self.mutex_owners.get(mutex_id) == Some(&owner_id)
+            })
+            .map(|(&waiter, &(_, mutex_id))| (waiter, mutex_id))
+            .collect();
+
+        for (waiter, mutex_id) in waiters {
+            self.set_wait_intent(waiter, WaitIntent::new(mutex_id, WaitMode::Mutex));
+            // Owner has no outgoing edges yet, so this can't create a cycle
+            self.wait_for_graph.add_edge(waiter, owner_id);
+        }
+    }
+
+    /// Remove the links created by `link_condvar_waiters` for a released mutex
+    ///
+    /// # Arguments
+    /// * `mutex_id` - ID of the released mutex
+    pub(crate) fn unlink_condvar_waiters(&mut self, mutex_id: LockId) {
+        let Some(waiters) = self.lock_waiters.get(&mutex_id) else {
+            return;
+        };
+
+        let sleeping: Vec<_> = waiters
+            .iter()
+            .copied()
+            .filter(|waiter| self.thread_wait_cv.contains_key(waiter))
+            .collect();
+        for waiter in sleeping {
+            self.clear_wait_intent(waiter);
+        }
     }
 
     pub(crate) fn refresh_waiters_for_lock(&mut self, lock_id: LockId) -> Option<Vec<ThreadId>> {

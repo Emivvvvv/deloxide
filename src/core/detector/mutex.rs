@@ -159,6 +159,7 @@ impl Detector {
             }
         }
 
+        self.unlink_condvar_waiters(lock_id);
         self.refresh_waiters_for_lock(lock_id);
 
         // Apply post-release stress testing if enabled

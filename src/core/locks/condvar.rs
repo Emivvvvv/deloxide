@@ -108,15 +108,12 @@ impl Condvar {
         let mutex_id = guard.lock_id();
         let _mutex_waiter = guard.register_condvar_waiter();
 
-        // Report wait begin
-        crate::core::detector::condvar::begin_wait(thread_id, self.id, mutex_id);
-
         // 1. CLEAR OWNERSHIP (Fixes warning & Logic)
         // We are about to sleep, so we logically release the atomic owner tracking
         guard.clear_ownership();
 
-        // Explicitly report mutex release to detector
-        crate::core::detector::mutex::release_mutex(thread_id, mutex_id);
+        // Report wait begin, this also releases the mutex in the detector
+        crate::core::detector::condvar::begin_wait(thread_id, self.id, mutex_id);
 
         // Perform the actual wait operation
         self.inner.wait(guard.inner_guard());
@@ -175,12 +172,10 @@ impl Condvar {
         let mutex_id = guard.lock_id();
         let _mutex_waiter = guard.register_condvar_waiter();
 
-        crate::core::detector::condvar::begin_wait(thread_id, self.id, mutex_id);
-
         // 1. CLEAR OWNERSHIP
         guard.clear_ownership();
 
-        crate::core::detector::mutex::release_mutex(thread_id, mutex_id);
+        crate::core::detector::condvar::begin_wait(thread_id, self.id, mutex_id);
 
         let wait_result = self.inner.wait_for(guard.inner_guard(), timeout);
         let timed_out = wait_result.timed_out();
