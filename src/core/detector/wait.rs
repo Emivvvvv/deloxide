@@ -183,7 +183,7 @@ impl Detector {
 
     pub(crate) fn incompatible_owners(
         &self,
-        _waiting_thread: ThreadId,
+        waiting_thread: ThreadId,
         intent: WaitIntent,
     ) -> Vec<ThreadId> {
         match intent.mode {
@@ -210,6 +210,10 @@ impl Detector {
                     && !owners.contains(&writer)
                 {
                     owners.push(writer);
+                }
+                // Waiting for our own read lock is a deadlock by itself, check it first
+                if let Some(index) = owners.iter().position(|&owner| owner == waiting_thread) {
+                    owners.swap(0, index);
                 }
                 owners
             }
@@ -250,6 +254,7 @@ mod tests {
 
         let intent = WaitIntent::new(10, WaitMode::RwWrite);
         let mut owners = detector.incompatible_owners(1, intent);
+        assert_eq!(owners[0], 1);
         owners.sort_unstable();
 
         assert_eq!(owners, vec![1, 3]);
