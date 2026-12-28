@@ -107,7 +107,7 @@ pub(crate) fn load_owner(owner: &AtomicUsize) -> Option<ThreadId> {
     (thread_id != 0).then_some(thread_id as ThreadId)
 }
 
-/// Give a fast path owner some time to become visible
+/// Check if a lock has another owner than the one seen while registering the wait
 ///
 /// The fast path has no memory fence, so the owner and the waiter can miss each
 /// other if they arrive at the same time. The waiter looks again before it blocks
@@ -115,10 +115,15 @@ pub(crate) fn load_owner(owner: &AtomicUsize) -> Option<ThreadId> {
 ///
 /// # Arguments
 /// * `owner` - Owner atomic of the lock (0 if there is no owner)
+/// * `seen_owner` - Owner used to register the wait
 ///
 /// # Returns
-/// true if the owner is visible
-pub(crate) fn wait_for_owner(owner: &AtomicUsize) -> bool {
+/// true if the detector must be updated
+pub(crate) fn is_owner_changed(owner: &AtomicUsize, seen_owner: Option<ThreadId>) -> bool {
+    if seen_owner.is_some() {
+        return load_owner(owner) != seen_owner;
+    }
+
     for _ in 0..OWNER_CHECKS {
         std::thread::yield_now();
         if load_owner(owner).is_some() {

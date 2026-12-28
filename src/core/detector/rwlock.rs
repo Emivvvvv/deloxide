@@ -13,6 +13,7 @@ use crate::core::stress::{self, StressMode};
 use crate::core::types::DeadlockInfo;
 use crate::core::{Detector, Events, WaitIntent, WaitMode, get_current_thread_id};
 use crate::{LockId, ThreadId};
+use std::sync::atomic::AtomicUsize;
 #[cfg(feature = "stress-test")]
 use std::thread;
 impl Detector {
@@ -48,7 +49,9 @@ impl Detector {
         }
 
         // Remove from lock waiters
-        self.lock_waiters.remove(&lock_id);
+        for waiter in self.lock_waiters.remove(&lock_id).unwrap_or_default() {
+            self.clear_wait_intent(waiter);
+        }
 
         #[cfg(feature = "stress-test")]
         if self.stress_mode == StressMode::ComponentBased {
@@ -191,17 +194,15 @@ impl Detector {
         thread_id: ThreadId,
         lock_id: LockId,
         potential_writer: Option<ThreadId>,
-    ) -> Option<DeadlockInfo> {
+    ) -> Option<Vec<ThreadId>> {
         // Log the attempt
         logger::log_interaction_event(thread_id, lock_id, Events::RwWriteAttempt);
 
-        if let Some(writer) = potential_writer {
-            self.rwlock_writer.insert(lock_id, writer);
-        }
+        let intent = WaitIntent::new(lock_id, WaitMode::RwWrite);
+        self.sync_owner(intent, potential_writer);
 
         // Always register the wait, the next owner will refresh our edges
-        let cycle = self.register_wait(thread_id, WaitIntent::new(lock_id, WaitMode::RwWrite))?;
-        self.validated_deadlock_info(cycle)
+        self.register_wait(thread_id, intent)
     }
 
     /// Update detector state after blocking write lock acquisition
@@ -301,6 +302,7 @@ pub fn acquire_read_slow_with_recheck<T, F, R, H>(
     try_acquire: F,
     readers: R,
     writer_hint: H,
+    owner: &AtomicUsize,
 ) -> (Option<T>, Option<DeadlockInfo>)
 where
     F: FnOnce() -> Option<T>,
@@ -316,11 +318,12 @@ where
         return (Some(acquired), None);
     }
 
-    if let Some(writer) = writer_hint() {
-        detector.rwlock_writer.insert(lock_id, writer);
-    }
+    let intent = WaitIntent::new(lock_id, WaitMode::RwRead);
+    detector.sync_owner(intent, writer_hint());
     detector.mark_blocked_by_queue(lock_id);
-    let cycle = detector.register_wait(thread_id, WaitIntent::new(lock_id, WaitMode::RwRead));
+    let cycle = detector.register_wait(thread_id, intent);
+    // Safety: The waiting thread borrows the lock until its wait is cleared
+    unsafe { detector.watch_owner(thread_id, owner) };
     let info = cycle.and_then(|cycle| detector.validated_deadlock_info(cycle));
     (None, info)
 }
@@ -380,6 +383,7 @@ pub fn acquire_write_slow_with_recheck<T, F, R, H>(
     try_acquire: F,
     readers: R,
     writer_hint: H,
+    owner: &AtomicUsize,
 ) -> (Option<T>, Vec<DeadlockInfo>)
 where
     F: FnOnce() -> Option<T>,
@@ -415,7 +419,10 @@ where
         deadlocks.push(detector.extract_lock_order_violation_info(thread_id, lock_id, lock_cycle));
     }
 
-    deadlocks.extend(detector.acquire_write_slow(thread_id, lock_id, writer_hint()));
+    let cycle = detector.acquire_write_slow(thread_id, lock_id, writer_hint());
+    // Safety: The waiting thread borrows the lock until its wait is cleared
+    unsafe { detector.watch_owner(thread_id, owner) };
+    deadlocks.extend(cycle.and_then(|cycle| detector.validated_deadlock_info(cycle)));
     (None, deadlocks)
 }
 
@@ -424,9 +431,12 @@ where
 /// # Arguments
 /// * `thread_id` - ID of the thread that acquired the write lock
 /// * `lock_id` - ID of the RwLock
-pub fn record_write(thread_id: ThreadId, lock_id: LockId) {
+/// * `publish_owner` - Function that makes us visible as the owner. A waiter must
+///   do it here, so nobody sees it as the owner while it still looks blocked
+pub fn record_write(thread_id: ThreadId, lock_id: LockId, publish_owner: impl FnOnce()) {
     let deadlock_info = {
         let mut detector = GLOBAL_DETECTOR.lock();
+        publish_owner();
         detector.record_write(thread_id, lock_id)
     };
 
@@ -463,6 +473,7 @@ mod tests {
 
         let info = detector
             .acquire_write_slow(1, 10, None)
+            .and_then(|cycle| detector.validated_deadlock_info(cycle))
             .expect("blocking upgrade must be reported");
 
         assert_eq!(info.thread_cycle, vec![1]);
@@ -481,6 +492,7 @@ mod tests {
 
         let info = detector
             .acquire_write_slow(2, 20, Some(1))
+            .and_then(|cycle| detector.validated_deadlock_info(cycle))
             .expect("write/write cycle must be reported");
         let mut cycle = info.thread_cycle;
         cycle.sort_unstable();
@@ -500,7 +512,7 @@ mod tests {
         assert_eq!(detector.wait_for_graph.outgoing(2), vec![1]);
 
         // Reader now wants the mutex held by the writer
-        assert!(detector.acquire_slow(1, 20, None).is_some());
+        assert!(detector.acquire_slow(1, 20, Some(2)).is_some());
     }
 
     #[test]

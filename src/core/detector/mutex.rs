@@ -13,6 +13,7 @@ use crate::core::stress::{self, StressMode};
 use crate::core::types::DeadlockInfo;
 use crate::core::{Detector, Events, WaitIntent, WaitMode, get_current_thread_id};
 use crate::{LockId, ThreadId};
+use std::sync::atomic::AtomicUsize;
 #[cfg(feature = "stress-test")]
 use std::thread;
 
@@ -86,21 +87,10 @@ impl Detector {
         // Log the attempt
         logger::log_interaction_event(thread_id, lock_id, Events::MutexAttempt);
 
-        // Apply stress testing
+        let intent = WaitIntent::new(lock_id, WaitMode::Mutex);
+        self.sync_owner(intent, potential_owner);
 
-        // Determine the effective owner.
-        // Priority: Global state > Atomic hint (if validated or waking from Condvar).
-        let effective_owner = potential_owner.or_else(|| self.mutex_owners.get(&lock_id).copied());
-
-        if let Some(owner) = effective_owner {
-            // A failed physical recheck lets the wrapper's owner hint synchronize
-            // the detector for this contention interval.
-            self.mutex_owners.insert(lock_id, owner);
-        }
-
-        if let Some(cycle) =
-            self.register_wait(thread_id, WaitIntent::new(lock_id, WaitMode::Mutex))
-        {
+        if let Some(cycle) = self.register_wait(thread_id, intent) {
             let filtered_cycle = self.filter_cycle_by_common_locks(&cycle);
 
             if !filtered_cycle.is_empty() {
@@ -213,9 +203,12 @@ pub fn release_mutex(thread_id: ThreadId, lock_id: LockId) {
 /// # Arguments
 /// * `thread_id` - ID of the thread that acquired the mutex
 /// * `lock_id` - ID of the mutex that was acquired
-pub fn complete_acquire(thread_id: ThreadId, lock_id: LockId) {
+/// * `publish_owner` - Function that makes us visible as the owner. A waiter must
+///   do it here, so nobody sees it as the owner while it still looks blocked
+pub fn complete_acquire(thread_id: ThreadId, lock_id: LockId, publish_owner: impl FnOnce()) {
     let deadlock_info = {
         let mut detector = GLOBAL_DETECTOR.lock();
+        publish_owner();
         detector.complete_acquire(thread_id, lock_id)
     };
 
@@ -252,6 +245,7 @@ pub fn acquire_slow_with_recheck<T, F, H>(
     lock_id: LockId,
     try_acquire: F,
     owner_hint: H,
+    owner: &AtomicUsize,
 ) -> (Option<T>, Option<DeadlockInfo>)
 where
     F: FnOnce() -> Option<T>,
@@ -276,6 +270,8 @@ where
     }
 
     let cycle = detector.acquire_slow(thread_id, lock_id, owner_hint());
+    // Safety: The waiting thread borrows the lock until its wait is cleared
+    unsafe { detector.watch_owner(thread_id, owner) };
     let info = cycle.and_then(|cycle| detector.validated_deadlock_info(cycle));
     (None, info)
 }

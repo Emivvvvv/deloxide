@@ -25,7 +25,7 @@
 use crate::core::detector;
 use crate::core::locks::{
     NEXT_LOCK_ID,
-    contention::{ActiveReaders, ContentionState, load_owner, wait_for_owner},
+    contention::{ActiveReaders, ContentionState, is_owner_changed, load_owner},
 };
 
 use crate::core::stress::ReleaseYield;
@@ -164,6 +164,7 @@ impl<T> RwLock<T> {
                 owner_hint = load_owner(&self.writer_owner);
                 owner_hint
             },
+            &self.writer_owner,
         );
         let mut is_deadlocked = deadlock_info.is_some();
         if let Some(info) = deadlock_info {
@@ -172,12 +173,16 @@ impl<T> RwLock<T> {
         let (guard, reader_slot) = if let Some(acquired) = rechecked_guard {
             acquired
         } else {
-            if owner_hint.is_none() && wait_for_owner(&self.writer_owner) {
+            if is_owner_changed(&self.writer_owner, owner_hint) {
                 is_deadlocked |= self.recheck_read(thread_id);
             }
             let guard = self.block_on_read(thread_id, is_deadlocked);
-            let reader_slot = self.readers.add(thread_id);
-            detector::rwlock::complete_read(thread_id, self.id, || self.readers.to_vec());
+            let mut reader_slot = 0;
+            // Nobody should see us as a reader while we still look blocked
+            detector::rwlock::complete_read(thread_id, self.id, || {
+                reader_slot = self.readers.add(thread_id);
+                self.readers.to_vec()
+            });
             (guard, reader_slot)
         };
         drop(slow_waiter);
@@ -315,12 +320,18 @@ impl<T> RwLock<T> {
         let (rechecked_guard, deadlocks) = detector::rwlock::acquire_write_slow_with_recheck(
             thread_id,
             self.id,
-            || self.inner.try_write(),
+            || {
+                // Must be visible before other waiters can look for the owner
+                let guard = self.inner.try_write()?;
+                self.writer_owner.store(tid_usize, Ordering::Release);
+                Some(guard)
+            },
             || self.readers.to_vec(),
             || {
                 owner_hint = load_owner(&self.writer_owner);
                 owner_hint
             },
+            &self.writer_owner,
         );
 
         for info in deadlocks {
@@ -328,7 +339,6 @@ impl<T> RwLock<T> {
         }
 
         if let Some(guard) = rechecked_guard {
-            self.writer_owner.store(tid_usize, Ordering::Release);
             drop(slow_waiter);
             return RwLockWriteGuard {
                 thread_id,
@@ -341,13 +351,14 @@ impl<T> RwLock<T> {
             };
         }
 
-        if owner_hint.is_none() && wait_for_owner(&self.writer_owner) {
+        if is_owner_changed(&self.writer_owner, owner_hint) {
             detector::recheck_wait(thread_id, || load_owner(&self.writer_owner));
         }
 
         let guard = self.inner.write();
-        self.writer_owner.store(tid_usize, Ordering::Release);
-        detector::rwlock::record_write(thread_id, self.id);
+        detector::rwlock::record_write(thread_id, self.id, || {
+            self.writer_owner.store(tid_usize, Ordering::Release);
+        });
         drop(slow_waiter);
 
         RwLockWriteGuard {
@@ -387,7 +398,7 @@ impl<T> RwLock<T> {
             }
 
             if tracked_globally {
-                detector::rwlock::record_write(thread_id, self.id);
+                detector::rwlock::record_write(thread_id, self.id, || {});
             }
 
             // Detector already logs the acquisitions it tracks

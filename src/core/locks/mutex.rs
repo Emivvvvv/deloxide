@@ -1,7 +1,7 @@
 use crate::core::detector;
 use crate::core::locks::{
     NEXT_LOCK_ID,
-    contention::{ContentionState, SlowWaiter, load_owner, wait_for_owner},
+    contention::{ContentionState, SlowWaiter, is_owner_changed, load_owner},
 };
 
 use crate::core::stress::ReleaseYield;
@@ -166,7 +166,7 @@ impl<T> Mutex<T> {
             }
 
             if tracked_globally {
-                detector::mutex::complete_acquire(thread_id, self.id);
+                detector::mutex::complete_acquire(thread_id, self.id, || {});
             }
 
             // Detector already logs the acquisitions it tracks
@@ -193,11 +193,17 @@ impl<T> Mutex<T> {
         let (rechecked_guard, deadlock_info) = detector::mutex::acquire_slow_with_recheck(
             thread_id,
             self.id,
-            || self.inner.try_lock(),
+            || {
+                // Must be visible before other waiters can look for the owner
+                let guard = self.inner.try_lock()?;
+                self.state.owner.store(tid_usize, Ordering::Release);
+                Some(guard)
+            },
             || {
                 owner_hint = load_owner(&self.state.owner);
                 owner_hint
             },
+            &self.state.owner,
         );
 
         if let Some(info) = deadlock_info {
@@ -205,7 +211,6 @@ impl<T> Mutex<T> {
         }
 
         if let Some(guard) = rechecked_guard {
-            self.state.owner.store(tid_usize, Ordering::Release);
             drop(slow_waiter);
             return MutexGuard {
                 thread_id,
@@ -217,13 +222,14 @@ impl<T> Mutex<T> {
             };
         }
 
-        if owner_hint.is_none() && wait_for_owner(&self.state.owner) {
+        if is_owner_changed(&self.state.owner, owner_hint) {
             detector::recheck_wait(thread_id, || load_owner(&self.state.owner));
         }
 
         let guard = self.inner.lock();
-        self.state.owner.store(tid_usize, Ordering::Release);
-        detector::mutex::complete_acquire(thread_id, self.id);
+        detector::mutex::complete_acquire(thread_id, self.id, || {
+            self.state.owner.store(tid_usize, Ordering::Release);
+        });
         drop(slow_waiter);
 
         MutexGuard {

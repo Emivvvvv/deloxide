@@ -315,7 +315,7 @@ mod tests {
         detector.notify_one(20, 2);
         detector.complete_acquire(2, 10);
 
-        assert!(detector.acquire_slow(2, 30, None).is_some());
+        assert!(detector.acquire_slow(2, 30, Some(1)).is_some());
     }
 
     #[test]
@@ -328,7 +328,7 @@ mod tests {
         assert!(detector.wait_for_graph.outgoing(1).is_empty());
 
         detector.complete_acquire(3, 30);
-        assert!(detector.acquire_slow(2, 30, None).is_none());
+        assert!(detector.acquire_slow(2, 30, Some(3)).is_none());
         assert_eq!(detector.wait_for_graph.outgoing(1), vec![2]);
 
         detector.release_mutex(3, 30);

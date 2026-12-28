@@ -1,5 +1,6 @@
 pub mod condvar;
 mod contention;
+pub(crate) use contention::load_owner;
 pub mod mutex;
 pub mod rwlock;
 

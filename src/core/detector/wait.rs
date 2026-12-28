@@ -1,6 +1,8 @@
 use crate::core::Detector;
 use crate::core::detector::{GLOBAL_DETECTOR, deadlock_handling};
+use crate::core::locks::load_owner;
 use crate::{LockId, ThreadId};
+use std::sync::atomic::AtomicUsize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WaitMode {
@@ -13,11 +15,27 @@ pub(crate) enum WaitMode {
 pub(crate) struct WaitIntent {
     pub(crate) lock_id: LockId,
     pub(crate) mode: WaitMode,
+    /// Owner atomic of the lock (if known)
+    owner: Option<OwnerRef>,
 }
+
+/// Reference to the owner atomic of a lock that a thread waits for
+///
+/// It is only read while the wait is registered. The waiting thread is inside a
+/// method of the lock during that time, so the lock can't be destroyed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct OwnerRef(*const AtomicUsize);
+
+// Safety: Points to an atomic which can be read from every thread
+unsafe impl Send for OwnerRef {}
 
 impl WaitIntent {
     pub(crate) const fn new(lock_id: LockId, mode: WaitMode) -> Self {
-        Self { lock_id, mode }
+        Self {
+            lock_id,
+            mode,
+            owner: None,
+        }
     }
 }
 
@@ -29,6 +47,16 @@ impl Detector {
             .entry(intent.lock_id)
             .or_default()
             .insert(thread_id);
+    }
+
+    /// Set the owner atomic of the lock that a registered thread waits for
+    ///
+    /// # Safety
+    /// `owner` must be valid until the wait is cleared
+    pub(crate) unsafe fn watch_owner(&mut self, thread_id: ThreadId, owner: *const AtomicUsize) {
+        if let Some(intent) = self.thread_waits_for.get_mut(&thread_id) {
+            intent.owner = Some(OwnerRef(owner));
+        }
     }
 
     pub(crate) fn clear_wait_intent(&mut self, thread_id: ThreadId) {
@@ -157,17 +185,16 @@ impl Detector {
         owner: Option<ThreadId>,
     ) -> Option<crate::DeadlockInfo> {
         let intent = self.thread_waits_for.get(&thread_id).copied()?;
-        if let Some(owner) = owner {
-            let owners = match intent.mode {
-                WaitMode::Mutex => &mut self.mutex_owners,
-                WaitMode::RwRead | WaitMode::RwWrite => &mut self.rwlock_writer,
-            };
-            owners.insert(intent.lock_id, owner);
-        }
+        self.sync_owner(intent, owner);
 
         let known = self.wait_for_graph.outgoing(thread_id);
+        let owners = self.incompatible_owners(thread_id, intent);
+        for old_owner in known.iter().filter(|owner| !owners.contains(owner)) {
+            self.wait_for_graph.remove_edge(thread_id, *old_owner);
+        }
+
         let mut detected_cycle = None;
-        for owner in self.incompatible_owners(thread_id, intent) {
+        for owner in owners {
             if !known.contains(&owner)
                 && let Some(cycle) = self.wait_for_graph.add_edge(thread_id, owner)
             {
@@ -175,6 +202,25 @@ impl Detector {
             }
         }
         self.validated_deadlock_info(detected_cycle?)
+    }
+
+    /// Copy the current exclusive owner of a lock from its wrapper
+    ///
+    /// An owner that didn't see any waiter doesn't report its release. So the owner
+    /// in the detector can be outdated and only the wrapper knows the current one.
+    ///
+    /// # Arguments
+    /// * `intent` - Lock and how it is requested
+    /// * `owner` - Current owner of the lock (if visible)
+    pub(crate) fn sync_owner(&mut self, intent: WaitIntent, owner: Option<ThreadId>) {
+        let owners = match intent.mode {
+            WaitMode::Mutex => &mut self.mutex_owners,
+            WaitMode::RwRead | WaitMode::RwWrite => &mut self.rwlock_writer,
+        };
+        match owner {
+            Some(owner) => owners.insert(intent.lock_id, owner),
+            None => owners.remove(&intent.lock_id),
+        };
     }
 
     /// Mark a lock that can't be read although only readers hold it
@@ -205,6 +251,17 @@ impl Detector {
         &mut self,
         cycle: Vec<ThreadId>,
     ) -> Option<crate::DeadlockInfo> {
+        // A release may be unknown by the detector if it happened just before the wait.
+        // Every thread of a real cycle is blocked, so their atomics are up to date.
+        for thread_id in &cycle {
+            if let Some(intent) = self.thread_waits_for.get(thread_id).copied()
+                && let Some(OwnerRef(owner)) = intent.owner
+            {
+                // Safety: The wait is still registered
+                self.sync_owner(intent, load_owner(unsafe { &*owner }));
+            }
+        }
+
         if self.validate_wait_cycle(&cycle) {
             return Some(self.extract_deadlock_info(cycle));
         }
@@ -373,6 +430,48 @@ mod tests {
         assert!(detector.recheck_wait(1, Some(2)).is_some());
         // Other side of the deadlock has nothing new to report
         assert!(detector.recheck_wait(2, Some(1)).is_none());
+    }
+
+    #[test]
+    fn owner_with_unreported_release_is_not_reported() {
+        let mut detector = Detector::new();
+
+        // Thread 1 released the mutex and wants it back from an owner we can't see yet
+        detector.mutex_owners.insert(10, 1);
+        assert!(detector.acquire_slow(1, 10, None).is_none());
+
+        // Same with a reader that wrote before, a writer waits for the other readers
+        detector.rwlock_writer.insert(20, 2);
+        assert!(detector.acquire_write_slow(3, 20, None).is_none());
+        detector.sync_readers(20, &[4]);
+        detector.mark_blocked_by_queue(20);
+        let intent = WaitIntent::new(20, WaitMode::RwRead);
+        assert!(detector.register_wait(2, intent).is_none());
+    }
+
+    #[test]
+    fn unknown_release_is_noticed_before_reporting() {
+        let owner = AtomicUsize::new(2);
+        let mut detector = Detector::new();
+        detector.complete_acquire(1, 20);
+        detector.acquire_slow(1, 10, Some(2));
+        // Safety: Owner lives longer than the detector
+        unsafe { detector.watch_owner(1, &owner) };
+
+        // Thread 2 released the first lock without telling the detector
+        owner.store(0, std::sync::atomic::Ordering::Release);
+        let cycle = detector.acquire_slow(2, 20, Some(1)).expect("cycle");
+        assert!(detector.validated_deadlock_info(cycle).is_none());
+    }
+
+    #[test]
+    fn recheck_removes_old_owner() {
+        let mut detector = Detector::new();
+        detector.acquire_slow(1, 10, Some(2));
+        assert_eq!(detector.wait_for_graph.outgoing(1), vec![2]);
+
+        detector.recheck_wait(1, None);
+        assert!(detector.wait_for_graph.outgoing(1).is_empty());
     }
 
     #[test]

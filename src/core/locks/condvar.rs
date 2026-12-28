@@ -171,10 +171,8 @@ impl Condvar {
 
         // 2. RESTORE OWNERSHIP
         // We woke up and hold the lock again
-        guard.restore_ownership();
-
         // Report mutex reacquisition (this logs MutexAcquired)
-        detector::mutex::complete_acquire(thread_id, mutex_id);
+        detector::mutex::complete_acquire(thread_id, mutex_id, || guard.restore_ownership());
         guard.mark_tracked_globally();
 
         // Report wait end (clears cv_woken flag)
