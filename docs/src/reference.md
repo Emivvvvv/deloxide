@@ -103,7 +103,7 @@ is supporting incident evidence.
 
 ## Public resources
 
-- [Rust API on docs.rs](https://docs.rs/deloxide/1.1.0/deloxide/)
+- [Rust API on docs.rs](https://docs.rs/deloxide/1.2.0/deloxide/)
 - [Public C header](https://github.com/Emivvvvv/deloxide/blob/main/include/deloxide.h)
 - [Source repository and issues](https://github.com/Emivvvvv/deloxide)
 - [Focused microbenchmark methodology](https://github.com/Emivvvvv/deloxide/blob/main/docs/performance/microbench-methodology.md)

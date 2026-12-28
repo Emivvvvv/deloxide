@@ -1,6 +1,6 @@
 # Common Hang Patterns
 
-Deloxide tracks its [`Mutex`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Mutex.html), [`RwLock`](https://docs.rs/deloxide/1.1.0/deloxide/struct.RwLock.html), and [`Condvar`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Condvar.html) wrappers. A `WaitForGraph` finding is an active, validated thread cycle; a `LockOrderViolation` finding is a potential order cycle reconstructed from earlier acquisitions. The distinction matters in every pattern below.
+Deloxide tracks its [`Mutex`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Mutex.html), [`RwLock`](https://docs.rs/deloxide/1.2.0/deloxide/struct.RwLock.html), and [`Condvar`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Condvar.html) wrappers. A `WaitForGraph` finding is an active, validated thread cycle; a `LockOrderViolation` finding is a potential order cycle reconstructed from earlier acquisitions. The distinction matters in every pattern below.
 
 | Pattern | What Deloxide observes | Report and repair direction |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ T1 requests write(R)
 write(R) waits for all readers, including T1
 ```
 
-Write access is incompatible with every active reader. Therefore an active report may name the same thread as requester and owner; this is expected evidence of a read-to-write upgrade attempt, not a duplicate callback. Do not retain the read guard while calling [`RwLock::write`](https://docs.rs/deloxide/1.1.0/deloxide/struct.RwLock.html#method.write). Release it, revalidate the data after acquiring write access, or implement the needed upgrade protocol around your data model.
+Write access is incompatible with every active reader. Therefore an active report may name the same thread as requester and owner; this is expected evidence of a read-to-write upgrade attempt, not a duplicate callback. Do not retain the read guard while calling [`RwLock::write`](https://docs.rs/deloxide/1.2.0/deloxide/struct.RwLock.html#method.write). Release it, revalidate the data after acquiring write access, or implement the needed upgrade protocol around your data model.
 
 ## Writer waiting for multiple readers
 
@@ -61,11 +61,11 @@ The wait-for graph records an edge from W to each incompatible reader. That is c
 
 ## Condvar wait and mutex reacquisition
 
-[`Condvar::wait`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Condvar.html#method.wait) releases the associated mutex while sleeping. On notification, Deloxide records the wake-up and immediately tracks the mutex that the waiter must reacquire. The notification itself is not an owner edge. A callback requires a cycle involving that reacquisition (active `WaitForGraph`) or, when enabled, a separate potential `LockOrderViolation`. Protect the condition with the mutex, test the predicate in a loop, and make the notifier update the predicate under that mutex.
+[`Condvar::wait`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Condvar.html#method.wait) releases the associated mutex while sleeping. On notification, Deloxide records the wake-up and immediately tracks the mutex that the waiter must reacquire. The notification itself is not an owner edge. A callback requires a cycle involving that reacquisition (active `WaitForGraph`) or, when enabled, a separate potential `LockOrderViolation`. Protect the condition with the mutex, test the predicate in a loop, and make the notifier update the predicate under that mutex.
 
 ## Notification without a deadlock
 
-A notifier can call [`Condvar::notify_one`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Condvar.html#method.notify_one) while it still owns the mutex. The woken thread can then wait briefly to reacquire it. That normal sequence may appear in a log but is not a deadlock and should not emit an active report unless another dependency completes a cycle. First verify that the predicate update occurs before notification and that the waiter loops on the predicate; only then investigate a missing wake-up.
+A notifier can call [`Condvar::notify_one`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Condvar.html#method.notify_one) while it still owns the mutex. The woken thread can then wait briefly to reacquire it. That normal sequence may appear in a log but is not a deadlock and should not emit an active report unless another dependency completes a cycle. First verify that the predicate update occurs before notification and that the waiter loops on the predicate; only then investigate a missing wake-up.
 
 ## Hangs that are not lock cycles
 

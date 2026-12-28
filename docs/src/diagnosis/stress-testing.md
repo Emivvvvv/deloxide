@@ -23,7 +23,7 @@ the configured callback.
 
 ```toml
 [dependencies]
-deloxide = { version = "1.1.0", features = ["stress-test"] }
+deloxide = { version = "1.2.0", features = ["stress-test"] }
 ```
 
 ## Choose a stress mode
@@ -52,7 +52,7 @@ Deloxide::new()
     .expect("detector initialization");
 ```
 
-Both [`with_random_stress`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Deloxide.html#method.with_random_stress) and [`with_component_stress`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Deloxide.html#method.with_component_stress) select the default [`StressConfig`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html) if no configuration has been supplied. Set the mode as well as the configuration: [`with_stress_config`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Deloxide.html#method.with_stress_config) alone supplies parameters but does not enable a stress mode.
+Both [`with_random_stress`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.with_random_stress) and [`with_component_stress`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.with_component_stress) select the default [`StressConfig`](https://docs.rs/deloxide/1.2.0/deloxide/struct.StressConfig.html) if no configuration has been supplied. Set the mode as well as the configuration: [`with_stress_config`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.with_stress_config) alone supplies parameters but does not enable a stress mode.
 
 ## Configure the disturbance
 
@@ -72,7 +72,7 @@ Deloxide::new()
     .expect("detector initialization");
 ```
 
-[`preemption_probability`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#structfield.preemption_probability) is the chance (0.0 through 1.0) that random mode chooses a pre-acquisition delay. [`min_delay_us`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#structfield.min_delay_us) and [`max_delay_us`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#structfield.max_delay_us) bound that sampled delay in microseconds. [`preempt_after_release`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#structfield.preempt_after_release) yields after the lock is released and free for other threads; it is a scheduler yield, not an additional timed sleep.
+[`preemption_probability`](https://docs.rs/deloxide/1.2.0/deloxide/struct.StressConfig.html#structfield.preemption_probability) is the chance (0.0 through 1.0) that random mode chooses a pre-acquisition delay. [`min_delay_us`](https://docs.rs/deloxide/1.2.0/deloxide/struct.StressConfig.html#structfield.min_delay_us) and [`max_delay_us`](https://docs.rs/deloxide/1.2.0/deloxide/struct.StressConfig.html#structfield.max_delay_us) bound that sampled delay in microseconds. [`preempt_after_release`](https://docs.rs/deloxide/1.2.0/deloxide/struct.StressConfig.html#structfield.preempt_after_release) yields after the lock is released and free for other threads; it is a scheduler yield, not an additional timed sleep.
 
 Start low to keep ordinary tests quick, then increase only a focused reproduction:
 
@@ -91,7 +91,7 @@ let aggressive = Deloxide::new()
 let _ = (gentle, aggressive); // call start() in the isolated test process
 ```
 
-[`StressConfig::gentle`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#method.gentle) uses lower probability and shorter delays; [`StressConfig::aggressive`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#method.aggressive) increases both. Keep `min_delay_us <= max_delay_us` and record the exact four fields beside each failure.
+[`StressConfig::gentle`](https://docs.rs/deloxide/1.2.0/deloxide/struct.StressConfig.html#method.gentle) uses lower probability and shorter delays; [`StressConfig::aggressive`](https://docs.rs/deloxide/1.2.0/deloxide/struct.StressConfig.html#method.aggressive) increases both. Keep `min_delay_us <= max_delay_us` and record the exact four fields beside each failure.
 
 ## A reliable reproduction loop
 

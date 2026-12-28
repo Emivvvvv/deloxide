@@ -8,7 +8,7 @@ releases, condition-variable events, and the final finding.
 
 ```toml
 [dependencies]
-deloxide = { version = "1.1", features = ["logging-and-visualization"] }
+deloxide = { version = "1.2", features = ["logging-and-visualization"] }
 ```
 
 Choose a log path when Deloxide starts:

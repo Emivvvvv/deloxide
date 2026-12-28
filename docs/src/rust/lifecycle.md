@@ -28,14 +28,14 @@ Deloxide::new()
 tracked waits and incompatible owners. `LockOrderViolation`, available with the
 optional order-graph feature, is a potential ordering risk rather than an active
 deadlock. See [Reading a Deadlock Report](../diagnosis/reports.md) for the
-triage workflow and the exact [`Deloxide`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Deloxide.html)
-and [`DeadlockSource`](https://docs.rs/deloxide/1.1.0/deloxide/enum.DeadlockSource.html)
+triage workflow and the exact [`Deloxide`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html)
+and [`DeadlockSource`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html)
 APIs.
 
 ## One detector, partial repeated-start behavior
 
 Deloxide keeps a global detector for the process. Calling
-[`Deloxide::start`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Deloxide.html#method.start)
+[`Deloxide::start`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.start)
 does not create an isolated detector or reject a call merely because one start
 already completed. A later call still runs initialization and, assuming any
 requested logger can be constructed, normally returns `Ok(())`. Its effects are
@@ -74,14 +74,14 @@ default behavior terminates the process.
 
 ## Use tracked thread entry points
 
-[`deloxide::thread`](https://docs.rs/deloxide/1.1.0/deloxide/thread/index.html)
+[`deloxide::thread`](https://docs.rs/deloxide/1.2.0/deloxide/thread/index.html)
 re-exports common `std::thread` items such as `JoinHandle`, `current`, `sleep`,
 `park`, and `yield_now`. It provides tracked versions of:
 
-- [`thread::spawn`](https://docs.rs/deloxide/1.1.0/deloxide/thread/fn.spawn.html),
-- [`thread::Builder`](https://docs.rs/deloxide/1.1.0/deloxide/thread/struct.Builder.html)
+- [`thread::spawn`](https://docs.rs/deloxide/1.2.0/deloxide/thread/fn.spawn.html),
+- [`thread::Builder`](https://docs.rs/deloxide/1.2.0/deloxide/thread/struct.Builder.html)
   with `spawn`, and
-- [`Builder::spawn_scoped`](https://docs.rs/deloxide/1.1.0/deloxide/thread/struct.Builder.html#method.spawn_scoped).
+- [`Builder::spawn_scoped`](https://docs.rs/deloxide/1.2.0/deloxide/thread/struct.Builder.html#method.spawn_scoped).
 
 These helpers register thread creation and exit. On creation they retain the
 parent's Deloxide thread ID; with logging enabled, that parent/child information
@@ -109,7 +109,7 @@ thread::scope(|scope| {
 });
 ```
 
-[`thread::scope`](https://docs.rs/deloxide/1.1.0/deloxide/thread/fn.scope.html)
+[`thread::scope`](https://docs.rs/deloxide/1.2.0/deloxide/thread/fn.scope.html)
 provides the standard scoped-thread boundary, but its `Scope` is the standard
 library type. Therefore `scope.spawn(...)` is an ordinary scoped spawn; use
 `thread::Builder::spawn_scoped(scope, ...)` when creation/exit tracking matters.
@@ -132,7 +132,7 @@ work in the callback: callbacks are serialized, and a callback can still block o
 an application lock, do slow I/O, or delay every subsequent report.
 
 Keep the handler bounded and nonblocking. Copy or move the
-[`DeadlockInfo`](https://docs.rs/deloxide/1.1.0/deloxide/struct.DeadlockInfo.html)
+[`DeadlockInfo`](https://docs.rs/deloxide/1.2.0/deloxide/struct.DeadlockInfo.html)
 into a bounded queue with `try_send`, count overload, and let a separate
 supervisor persist, page, or capture diagnostics.
 

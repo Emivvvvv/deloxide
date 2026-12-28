@@ -84,7 +84,7 @@ detection-model differences behind the table.
 
 ```toml
 [dependencies]
-deloxide = "1.1"
+deloxide = "1.2"
 ```
 
 Initialize once before the tracked workload:

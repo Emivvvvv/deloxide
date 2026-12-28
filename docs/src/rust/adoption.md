@@ -25,10 +25,10 @@ let ready = Condvar::new();
 let _ = ready;
 ```
 
-For complete item documentation, see [`Mutex`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Mutex.html),
-[`RwLock`](https://docs.rs/deloxide/1.1.0/deloxide/struct.RwLock.html),
-[`Condvar`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Condvar.html), and
-[`Deloxide::start`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Deloxide.html#method.start).
+For complete item documentation, see [`Mutex`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Mutex.html),
+[`RwLock`](https://docs.rs/deloxide/1.2.0/deloxide/struct.RwLock.html),
+[`Condvar`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Condvar.html), and
+[`Deloxide::start`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.start).
 
 ## Replace imports, not the locking model
 
@@ -91,9 +91,9 @@ while !*started {
 ```
 
 Use the normal predicate loop: wakeups are not a reason to assume the predicate
-is true. The wrapper also offers [`Condvar::wait_timeout`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Condvar.html#method.wait_timeout),
-[`wait_while`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Condvar.html#method.wait_while),
-and [`wait_timeout_while`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Condvar.html#method.wait_timeout_while).
+is true. The wrapper also offers [`Condvar::wait_timeout`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Condvar.html#method.wait_timeout),
+[`wait_while`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Condvar.html#method.wait_while),
+and [`wait_timeout_while`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Condvar.html#method.wait_timeout_while).
 Unlike `std::sync::Condvar`, these methods mutate the supplied guard in place:
 `wait_timeout` and `wait_timeout_while` return `bool` (`true` means the timeout
 elapsed), rather than returning a guard/result pair.
@@ -116,9 +116,9 @@ cache.write().push(3);
 
 ## Nonblocking probes
 
-[`Mutex::try_lock`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Mutex.html#method.try_lock),
-[`RwLock::try_read`](https://docs.rs/deloxide/1.1.0/deloxide/struct.RwLock.html#method.try_read),
-and [`RwLock::try_write`](https://docs.rs/deloxide/1.1.0/deloxide/struct.RwLock.html#method.try_write)
+[`Mutex::try_lock`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Mutex.html#method.try_lock),
+[`RwLock::try_read`](https://docs.rs/deloxide/1.2.0/deloxide/struct.RwLock.html#method.try_read),
+and [`RwLock::try_write`](https://docs.rs/deloxide/1.2.0/deloxide/struct.RwLock.html#method.try_write)
 are nonblocking. They return `Option<Guard>`: `Some` owns the acquired guard and
 `None` means that attempt could not acquire the lock immediately. They do not
 return a `TryLockError` and must not be treated as an eventual wait.
@@ -149,7 +149,7 @@ families and worker entry points. A useful rollout order is:
 1. Initialize Deloxide before the instrumented workload.
 2. Convert the locks and condition variables in one coherent operation.
 3. Convert the threads that create that operation's workers to
-   [`deloxide::thread`](https://docs.rs/deloxide/1.1.0/deloxide/thread/index.html).
+   [`deloxide::thread`](https://docs.rs/deloxide/1.2.0/deloxide/thread/index.html).
 4. Exercise the path and use reports to guide the next boundary.
 
 An untracked boundary is a visibility boundary. If a participant holds a
@@ -161,8 +161,8 @@ the original primitives where migration is not yet safe, but document the gap
 and avoid interpreting the mixed deployment as complete coverage.
 
 For active findings, distinguish
-[`WaitForGraph`](https://docs.rs/deloxide/1.1.0/deloxide/enum.DeadlockSource.html#variant.WaitForGraph)
+[`WaitForGraph`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html#variant.WaitForGraph)
 (a current, validated cycle) from
-[`LockOrderViolation`](https://docs.rs/deloxide/1.1.0/deloxide/enum.DeadlockSource.html#variant.LockOrderViolation)
+[`LockOrderViolation`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html#variant.LockOrderViolation)
 (a potential historical order cycle). Continue with [lifecycle and callback
 guidance](lifecycle.md) before enabling the detector in a long-running process.

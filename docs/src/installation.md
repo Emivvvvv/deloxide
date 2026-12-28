@@ -4,7 +4,7 @@ Deloxide's default build includes active deadlock detection:
 
 ```toml
 [dependencies]
-deloxide = "1.1"
+deloxide = "1.2"
 ```
 
 Then initialize it once, before creating the locks and threads you want to
@@ -28,7 +28,7 @@ Optional Cargo features add deeper investigation tools:
 
 ```toml
 [dependencies]
-deloxide = { version = "1.1", features = [
+deloxide = { version = "1.2", features = [
   "logging-and-visualization",
   "lock-order-graph",
   "stress-test",

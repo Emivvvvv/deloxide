@@ -1,6 +1,6 @@
 # Finding Inconsistent Lock Order
 
-Lock-order checking is a development aid for discovering an ordering rule that could deadlock under a different schedule. It must never be presented as an active wait-for graph result: [`DeadlockSource::LockOrderViolation`](https://docs.rs/deloxide/1.1.0/deloxide/enum.DeadlockSource.html#variant.LockOrderViolation) is **potential**, whereas [`DeadlockSource::WaitForGraph`](https://docs.rs/deloxide/1.1.0/deloxide/enum.DeadlockSource.html#variant.WaitForGraph) is an active, validated cycle.
+Lock-order checking is a development aid for discovering an ordering rule that could deadlock under a different schedule. It must never be presented as an active wait-for graph result: [`DeadlockSource::LockOrderViolation`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html#variant.LockOrderViolation) is **potential**, whereas [`DeadlockSource::WaitForGraph`](https://docs.rs/deloxide/1.2.0/deloxide/enum.DeadlockSource.html#variant.WaitForGraph) is an active, validated cycle.
 
 ## Enable and control it
 
@@ -8,10 +8,10 @@ The builder methods exist only with the `lock-order-graph` Cargo feature:
 
 ```toml
 [dependencies]
-deloxide = { version = "1.1.0", features = ["lock-order-graph"] }
+deloxide = { version = "1.2.0", features = ["lock-order-graph"] }
 ```
 
-When that feature is compiled, [`Deloxide::new`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Deloxide.html#method.new) enables order checking by default. Make the choice visible in development or CI configuration with [`with_lock_order_checking`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Deloxide.html#method.with_lock_order_checking), and turn it off explicitly for a controlled comparison with [`no_lock_order_checking`](https://docs.rs/deloxide/1.1.0/deloxide/struct.Deloxide.html#method.no_lock_order_checking).
+When that feature is compiled, [`Deloxide::new`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.new) enables order checking by default. Make the choice visible in development or CI configuration with [`with_lock_order_checking`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.with_lock_order_checking), and turn it off explicitly for a controlled comparison with [`no_lock_order_checking`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.no_lock_order_checking).
 
 ```rust,no_run
 # extern crate deloxide;
