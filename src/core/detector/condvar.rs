@@ -6,6 +6,8 @@
 
 use crate::core::detector::GLOBAL_DETECTOR;
 use crate::core::detector::deadlock_handling;
+#[cfg(feature = "lock-order-graph")]
+use crate::core::graph::LockMode;
 use crate::core::logger;
 use crate::core::types::{CondvarId, DeadlockInfo, LockId, ThreadId};
 use crate::core::{Detector, Events, get_current_thread_id};
@@ -204,7 +206,9 @@ impl Detector {
         lock_id: LockId,
     ) -> Option<DeadlockInfo> {
         #[cfg(feature = "lock-order-graph")]
-        if let Some(lock_cycle) = self.check_lock_order_violation(thread_id, lock_id) {
+        if let Some(lock_cycle) =
+            self.check_lock_order_violation(thread_id, lock_id, LockMode::Exclusive)
+        {
             return Some(self.extract_lock_order_violation_info(thread_id, lock_id, lock_cycle));
         }
         None

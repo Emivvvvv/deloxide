@@ -9,5 +9,5 @@ pub mod lock_order_graph;
 pub mod wait_for_graph;
 
 #[cfg(feature = "lock-order-graph")]
-pub use lock_order_graph::LockOrderGraph;
+pub use lock_order_graph::{LockMode, LockOrderEdge, LockOrderGraph};
 pub use wait_for_graph::WaitForGraph;

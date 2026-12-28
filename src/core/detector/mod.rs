@@ -11,9 +11,9 @@ pub(crate) use wait::{WaitIntent, WaitMode, recheck_wait};
 use crate::core::StressConfig;
 #[cfg(feature = "stress-test")]
 use crate::core::StressMode;
-#[cfg(feature = "lock-order-graph")]
-use crate::core::graph::LockOrderGraph;
 use crate::core::graph::WaitForGraph;
+#[cfg(feature = "lock-order-graph")]
+use crate::core::graph::{LockMode, LockOrderEdge, LockOrderGraph};
 #[cfg(feature = "logging-and-visualization")]
 use crate::core::logger::{self, EventLogger};
 
@@ -193,23 +193,44 @@ impl Detector {
     }
 
     /// Check for lock order violations when a thread attempts to acquire a lock
+    ///
+    /// Only operations that can block should be checked. A `try_lock` never waits,
+    /// so taking a lock with it in reverse order is safe.
+    ///
+    /// # Arguments
+    /// * `thread_id` - ID of the thread attempting to acquire the lock
+    /// * `lock_id` - ID of the lock being attempted
+    /// * `mode` - How the lock is requested
     #[cfg(feature = "lock-order-graph")]
     fn check_lock_order_violation(
         &mut self,
         thread_id: ThreadId,
         lock_id: LockId,
+        mode: LockMode,
     ) -> Option<Vec<LockId>> {
         // Only check if lock order graph is enabled
         let graph = self.lock_order_graph.as_mut()?;
 
-        if let Some(held_locks) = self.thread_holds.get(&thread_id) {
-            for &held_lock in held_locks {
-                if let Some(lock_cycle) = graph.add_edge(held_lock, lock_id) {
-                    return Some(lock_cycle);
-                }
-            }
+        let mut violation = None;
+        for &held_lock in self.thread_holds.get(&thread_id)? {
+            let is_reader = self
+                .rwlock_readers
+                .get(&held_lock)
+                .is_some_and(|readers| readers.contains_key(&thread_id));
+            let lock_cycle = graph.add_edge(LockOrderEdge {
+                before: held_lock,
+                before_mode: if is_reader {
+                    LockMode::Shared
+                } else {
+                    LockMode::Exclusive
+                },
+                after: lock_id,
+                after_mode: mode,
+            });
+            // Keep going to learn the order of the other held locks too
+            violation = violation.or(lock_cycle);
         }
-        None
+        violation
     }
 }
 

@@ -266,7 +266,7 @@ impl<T> Mutex<T> {
             }
 
             if tracked_globally {
-                detector::mutex::complete_acquire(thread_id, self.id);
+                detector::mutex::record_acquire(thread_id, self.id);
             }
 
             #[cfg(feature = "logging-and-visualization")]

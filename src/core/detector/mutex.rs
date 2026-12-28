@@ -5,6 +5,8 @@
 
 use crate::core::detector::GLOBAL_DETECTOR;
 use crate::core::detector::deadlock_handling;
+#[cfg(feature = "lock-order-graph")]
+use crate::core::graph::LockMode;
 use crate::core::logger;
 use crate::core::types::DeadlockInfo;
 use crate::core::{Detector, Events, WaitIntent, WaitMode, get_current_thread_id};
@@ -110,19 +112,25 @@ impl Detector {
         thread_id: ThreadId,
         lock_id: LockId,
     ) -> Option<DeadlockInfo> {
-        self.mutex_owners.insert(lock_id, thread_id);
-
-        #[allow(unused_mut)]
-        let mut deadlock_info = None;
-
         #[cfg(feature = "lock-order-graph")]
-        if self.lock_order_graph.is_some()
-            && self.thread_holds.get(&thread_id).map_or(0, |h| h.len()) >= 1
-            && let Some(lock_cycle) = self.check_lock_order_violation(thread_id, lock_id)
-        {
-            deadlock_info =
-                Some(self.extract_lock_order_violation_info(thread_id, lock_id, lock_cycle));
-        }
+        let order_violation = self
+            .check_lock_order_violation(thread_id, lock_id, LockMode::Exclusive)
+            .map(|cycle| self.extract_lock_order_violation_info(thread_id, lock_id, cycle));
+        #[cfg(not(feature = "lock-order-graph"))]
+        let order_violation = None;
+
+        self.record_acquire(thread_id, lock_id).or(order_violation)
+    }
+
+    /// Record the new owner of a mutex without checking the lock order
+    ///
+    /// Used directly for `try_lock` because it can't block.
+    ///
+    /// # Arguments
+    /// * `thread_id` - ID of the thread that acquired the mutex
+    /// * `lock_id` - ID of the mutex
+    pub fn record_acquire(&mut self, thread_id: ThreadId, lock_id: LockId) -> Option<DeadlockInfo> {
+        self.mutex_owners.insert(lock_id, thread_id);
 
         self.thread_holds
             .entry(thread_id)
@@ -130,11 +138,9 @@ impl Detector {
             .insert(lock_id);
 
         self.clear_wait_intent(thread_id);
-        if let Some(cycle) = self.refresh_waiters_for_lock(lock_id)
-            && let Some(info) = self.validated_deadlock_info(cycle)
-        {
-            deadlock_info = Some(info);
-        }
+        let deadlock_info = self
+            .refresh_waiters_for_lock(lock_id)
+            .and_then(|cycle| self.validated_deadlock_info(cycle));
 
         logger::log_interaction_event(thread_id, lock_id, Events::MutexAcquired);
 
@@ -208,6 +214,22 @@ pub fn complete_acquire(thread_id: ThreadId, lock_id: LockId) {
     let deadlock_info = {
         let mut detector = GLOBAL_DETECTOR.lock();
         detector.complete_acquire(thread_id, lock_id)
+    };
+
+    if let Some(info) = deadlock_info {
+        deadlock_handling::process_deadlock(info);
+    }
+}
+
+/// Record a mutex acquired by `try_lock`
+///
+/// # Arguments
+/// * `thread_id` - ID of the thread that acquired the mutex
+/// * `lock_id` - ID of the mutex that was acquired
+pub fn record_acquire(thread_id: ThreadId, lock_id: LockId) {
+    let deadlock_info = {
+        let mut detector = GLOBAL_DETECTOR.lock();
+        detector.record_acquire(thread_id, lock_id)
     };
 
     if let Some(info) = deadlock_info {

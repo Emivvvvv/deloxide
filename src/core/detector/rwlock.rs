@@ -5,6 +5,8 @@
 
 use crate::core::detector::GLOBAL_DETECTOR;
 use crate::core::detector::deadlock_handling;
+#[cfg(feature = "lock-order-graph")]
+use crate::core::graph::LockMode;
 use crate::core::logger;
 use crate::core::types::DeadlockInfo;
 use crate::core::{Detector, Events, WaitIntent, WaitMode, get_current_thread_id};
@@ -46,6 +48,26 @@ impl Detector {
         // Remove from lock waiters
         self.lock_waiters.remove(&lock_id);
         logger::log_lock_event(lock_id, None, Events::RwExit);
+    }
+
+    /// Check lock order for a read that can block
+    ///
+    /// # Arguments
+    /// * `thread_id` - ID of the thread attempting to acquire the read lock
+    /// * `lock_id` - ID of the RwLock
+    #[cfg(feature = "lock-order-graph")]
+    fn check_read_order(&mut self, thread_id: ThreadId, lock_id: LockId) -> Option<DeadlockInfo> {
+        // Nobody can hold it exclusively if we are already a reader
+        let is_reader = self
+            .rwlock_readers
+            .get(&lock_id)
+            .is_some_and(|readers| readers.contains_key(&thread_id));
+        if is_reader {
+            return None;
+        }
+
+        self.check_lock_order_violation(thread_id, lock_id, LockMode::Shared)
+            .map(|cycle| self.extract_lock_order_violation_info(thread_id, lock_id, cycle))
     }
 
     pub(crate) fn try_read_nonblocking<T, F>(
@@ -211,19 +233,26 @@ impl Detector {
     /// * `thread_id` - ID of the thread that acquired the write lock
     /// * `lock_id` - ID of the RwLock
     pub fn complete_write(&mut self, thread_id: ThreadId, lock_id: LockId) -> Option<DeadlockInfo> {
-        self.rwlock_writer.insert(lock_id, thread_id);
-
-        #[allow(unused_mut)]
-        let mut deadlock_info = None;
-
         #[cfg(feature = "lock-order-graph")]
-        if self.lock_order_graph.is_some()
-            && self.thread_holds.get(&thread_id).map_or(0, |h| h.len()) >= 1
-            && let Some(lock_cycle) = self.check_lock_order_violation(thread_id, lock_id)
-        {
-            deadlock_info =
-                Some(self.extract_lock_order_violation_info(thread_id, lock_id, lock_cycle));
-        }
+        let order_violation = self
+            .check_lock_order_violation(thread_id, lock_id, LockMode::Exclusive)
+            .map(|cycle| self.extract_lock_order_violation_info(thread_id, lock_id, cycle));
+        #[cfg(not(feature = "lock-order-graph"))]
+        let order_violation = None;
+
+        self.record_write(thread_id, lock_id).or(order_violation)
+    }
+
+    /// Record the new writer of an RwLock without checking the lock order
+    ///
+    /// Used directly for `try_write` because it can't block, and after a blocking
+    /// write because the order is already checked before blocking.
+    ///
+    /// # Arguments
+    /// * `thread_id` - ID of the thread that acquired the write lock
+    /// * `lock_id` - ID of the RwLock
+    pub fn record_write(&mut self, thread_id: ThreadId, lock_id: LockId) -> Option<DeadlockInfo> {
+        self.rwlock_writer.insert(lock_id, thread_id);
 
         self.thread_holds
             .entry(thread_id)
@@ -232,11 +261,9 @@ impl Detector {
 
         // Clear wait-for edges
         self.clear_wait_intent(thread_id);
-        if let Some(cycle) = self.refresh_waiters_for_lock(lock_id)
-            && let Some(info) = self.validated_deadlock_info(cycle)
-        {
-            deadlock_info = Some(info);
-        }
+        let deadlock_info = self
+            .refresh_waiters_for_lock(lock_id)
+            .and_then(|cycle| self.validated_deadlock_info(cycle));
 
         // Log acquisition
         logger::log_interaction_event(thread_id, lock_id, Events::RwWriteAcquired);
@@ -274,6 +301,29 @@ where
     F: FnOnce() -> Option<T>,
 {
     let mut detector = GLOBAL_DETECTOR.lock();
+    detector.try_read_nonblocking(thread_id, lock_id, try_acquire_fn)
+}
+
+/// Try to acquire a read lock for an operation that is going to block if it fails
+///
+/// # Arguments
+/// * `thread_id` - ID of the thread attempting to acquire the read lock
+/// * `lock_id` - ID of the RwLock
+/// * `try_acquire_fn` - Function that tries to acquire the physical lock
+pub fn acquire_read_fast<T, F>(thread_id: ThreadId, lock_id: LockId, try_acquire_fn: F) -> Option<T>
+where
+    F: FnOnce() -> Option<T>,
+{
+    let mut detector = GLOBAL_DETECTOR.lock();
+
+    #[cfg(feature = "lock-order-graph")]
+    if let Some(info) = detector.check_read_order(thread_id, lock_id) {
+        // Never dispatch while holding the detector lock
+        parking_lot::MutexGuard::unlocked(&mut detector, || {
+            deadlock_handling::process_deadlock(info)
+        });
+    }
+
     detector.try_read_nonblocking(thread_id, lock_id, try_acquire_fn)
 }
 
@@ -343,7 +393,9 @@ where
 
     // A lock order violation must not hide an active deadlock, report both
     #[cfg(feature = "lock-order-graph")]
-    if let Some(lock_cycle) = detector.check_lock_order_violation(thread_id, lock_id) {
+    if let Some(lock_cycle) =
+        detector.check_lock_order_violation(thread_id, lock_id, LockMode::Exclusive)
+    {
         deadlocks.push(detector.extract_lock_order_violation_info(thread_id, lock_id, lock_cycle));
     }
 
@@ -351,11 +403,28 @@ where
     (None, deadlocks)
 }
 
-/// Complete write lock acquisition after blocking
+/// Record a write lock acquired by `try_write` or after blocking
 ///
 /// # Arguments
 /// * `thread_id` - ID of the thread that acquired the write lock
 /// * `lock_id` - ID of the RwLock
+pub fn record_write(thread_id: ThreadId, lock_id: LockId) {
+    let deadlock_info = {
+        let mut detector = GLOBAL_DETECTOR.lock();
+        detector.record_write(thread_id, lock_id)
+    };
+
+    if let Some(info) = deadlock_info {
+        deadlock_handling::process_deadlock(info);
+    }
+}
+
+/// Complete write lock acquisition of the fast path
+///
+/// # Arguments
+/// * `thread_id` - ID of the thread that acquired the write lock
+/// * `lock_id` - ID of the RwLock
+#[cfg(not(feature = "stress-test"))]
 pub fn complete_write(thread_id: ThreadId, lock_id: LockId) {
     let deadlock_info = {
         let mut detector = GLOBAL_DETECTOR.lock();

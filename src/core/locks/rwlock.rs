@@ -129,7 +129,7 @@ impl<T> RwLock<T> {
         let thread_id = get_current_thread_id();
 
         if let Some(guard) =
-            crate::core::detector::rwlock::try_read(thread_id, self.id, || self.inner.try_read())
+            detector::rwlock::acquire_read_fast(thread_id, self.id, || self.inner.try_read())
         {
             return RwLockReadGuard {
                 thread_id,
@@ -283,7 +283,7 @@ impl<T> RwLock<T> {
 
         let guard = self.inner.write();
         self.writer_owner.store(tid_usize, Ordering::Release);
-        detector::rwlock::complete_write(thread_id, self.id);
+        detector::rwlock::record_write(thread_id, self.id);
         drop(slow_waiter);
 
         RwLockWriteGuard {
@@ -334,7 +334,7 @@ impl<T> RwLock<T> {
             }
 
             if tracked_globally {
-                detector::rwlock::complete_write(thread_id, self.id);
+                detector::rwlock::record_write(thread_id, self.id);
             }
 
             #[cfg(feature = "logging-and-visualization")]
