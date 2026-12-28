@@ -27,7 +27,22 @@ Deloxide::new()
 Without `with_log`, a logging-enabled build uses `deloxide.log`. The logger
 creates missing parent directories and truncates an existing selected file.
 For production captures, add a PID, UUID, or another collision-proof component;
-the built-in timestamp has one-second precision.
+the built-in timestamp has one-second precision. `{timestamp}` also works in
+directory names. The log file of the first start is used until the process exits.
+
+A background thread writes the records. Call `flush_logs` before the process exits
+or before another program reads the file:
+
+```rust,no_run
+# extern crate deloxide;
+use deloxide::flush_logs;
+
+flush_logs().expect("write pending logs");
+```
+
+It returns an error if any record could not be written since the start, because the
+log is incomplete then. A successful flush means that the records are given to the
+operating system, not that they survive a power loss.
 
 ## Open the viewer
 

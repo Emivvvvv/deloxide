@@ -25,12 +25,16 @@ cyclically as the target. The edge is current only when:
 3. resolving current incompatible owners for the intent still includes the
    target.
 
+The detector reads the owner atomic of every waited lock again before this
+comparison. An owner that released its lock without seeing a waiter doesn't tell the
+detector, so the recorded owner can be outdated.
+
 Every edge must pass. A current last edge cannot rescue an older stale edge, and
 the validator does not accept a candidate merely because the direct WFG still
 contains old adjacency.
 
-Mode matters during this comparison. A read wait is valid only against the
-current writer. A write wait can be valid against the writer or any counted
+Mode matters during this comparison. A read wait is valid against the
+current writer, or against a waiting writer that blocks new readers. A write wait can be valid against the writer or any counted
 reader, including the waiting thread itself during a blocking upgrade. Shared
 readers never conflict with one another.
 
@@ -77,8 +81,8 @@ unrepaired edges.
 
 ### Condvar notification does not invent an owner
 
-Notification marks selected threads as woken and may derive a Mutex wait from the
-detector's actual current Mutex owner. The notifier is only the source of the
+Notification marks selected threads as woken. Their Mutex wait is derived from the
+detector's actual current Mutex owner when that owner blocks. The notifier is only the source of the
 notify event; it is never guessed to own the mutex. After physical reacquisition,
 the waiting thread publishes itself and completes normal Mutex ownership before
 Condvar cleanup.
@@ -115,3 +119,24 @@ complete current dependency cycle validates.
 Use that distinction when responding: preserve a WFG report as active evidence;
 triage a lock-order cycle as a development warning that still needs a feasible
 concurrent schedule.
+
+## Regression test boundaries
+
+The shared active-detection harness requires `DeadlockSource::WaitForGraph`;
+receiving a historical order warning cannot satisfy its positive tests. It
+disables runtime lock-order checking and logging, including in an all-feature
+build, to test active detection independently. Dedicated tests must exercise
+predictive analysis, logging, and their interaction with active detection; an
+all-feature build by itself does not establish those runtime interactions.
+
+Deadlock-free controls check bounded worker completion as well as the absence
+of a report. Reader controls coordinate ownership through channels rather than
+assuming a scheduling delay proves acquisition. Condvar controls coordinate
+notifications while the predicate remains false and require the waiting worker
+to complete after it becomes true. Test callbacks do not launch the visualizer.
+
+`tests/random_programs.rs` runs small random programs with fixed seeds. Every
+program must either finish or be reported as an active deadlock, but not both.
+
+CI runs library and integration tests for every feature combination on Linux, and
+for the default and all-feature builds on macOS and Windows.

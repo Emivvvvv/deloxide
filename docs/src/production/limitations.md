@@ -41,18 +41,31 @@ checklist.
 
 Several threads may hold a shared `RwLock` read lock at once. Shared readers are
 not mutually exclusive, so they are excluded from the common-lock proof used by
-active-cycle validation. A read wait conflicts with the current writer; a write
+active-cycle validation. A read wait conflicts with the current writer,
+or with the waiting writers if readers hold the lock; a write
 wait can conflict with a writer or each counted reader. A thread performing a
 blocking read-to-write upgrade remains an incompatible reader and can form a
 validated self-cycle. There is no implicit upgrade operation.
 
 `Condvar::wait` tracks the release, wait, and physical reacquisition of its
 Deloxide `Mutex`. Notification does not make the notifying thread a synthetic
-mutex owner. A timeout follows physical reacquisition and cleanup, but a pure
-timeout can block while reacquiring the mutex without a corresponding synthetic
-wait intent unless notification also selected the waiter. That is a coverage
-boundary, not proof of an application failure. See [Tracked Primitive
-Semantics](../internals/primitives.md) for the mode and timeout details.
+mutex owner. A waiter needs its mutex back before it can continue, whether it
+wakes up by a notification or a timeout. When the owner of that mutex blocks, the
+waiter is treated as waiting for it, even if it is still asleep. See [Tracked
+Primitive Semantics](../internals/primitives.md) for the details.
+
+## No report is not a proof
+
+There is no known supported lock operation whose deadlock is always missed.
+Random programs in the test suite must either finish or be reported. Still, a
+missing `WaitForGraph` report does not prove progress or exclude a tracked
+deadlock. Use an independent watchdog and thread stacks when an application remains
+blocked; keep potential order warnings separate from active-cycle evidence.
+
+A read can be blocked by a writer that is itself still waiting. Nothing notifies
+the detector when that happens, so a blocked reader checks its own wait after 10 ms,
+and then less often, up to once per second. A deadlock like this can be reported
+later than the others.
 
 ## Timing, validation, and snapshot boundaries
 
@@ -76,7 +89,7 @@ state use separate atomics, rather than one packed owner/contention state, so th
 implementation does not provide a single linearizable owner/waiter snapshot. The
 detector-held physical recheck, owner publication, and affected-waiter repair
 closed the reproduced stale-handoff failures, but the [correctness hardening
-report](../../correctness-hardening-report.md) retains packed state as deferred
+report](https://github.com/Emivvvvv/deloxide/blob/main/docs/correctness-hardening-report.md) retains packed state as deferred
 work. Acquisition generations are also not used; a release and later
 reacquisition by the same thread can be ABA-shaped from the detector's point of
 view even though no deterministic failure requiring generations was reproduced.

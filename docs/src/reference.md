@@ -67,7 +67,7 @@ freed or retained; see the [C callback example](c-guide.md#initialization-and-ca
 | Lock-order checking | Off unless the `lock-order-graph` feature is compiled | Rust enables it by default when that feature is compiled; C initialization currently disables it. |
 | Logging | Off in the default build | With `logging-and-visualization`, Rust's default log path is `deloxide.log`; C passes a path to `deloxide_init`, or `NULL` to disable logging. |
 | Stress mode | Disabled | Configure before initialization and only in a `stress-test` build. |
-| Callback | Optional | Keep it bounded and hand work to an application-owned queue or supervisor. |
+| Callback | Rust supplies a panic handler; C accepts `NULL` | Rust contains unwinding callback panics on its dispatcher; install an explicit bounded handoff for application policy. |
 
 There is no public process reset/shutdown lifecycle for initialization. Plan the
 detector as process-lifetime state and destroy C primitives only after their users
@@ -75,13 +75,15 @@ have stopped.
 
 ## Compatibility and supported surfaces
 
-Rust CI runs library tests on Ubuntu, macOS, and Windows, and checks all supported
-feature combinations on Ubuntu. The C smoke job currently builds and runs
+Rust CI runs library tests on Ubuntu, macOS, and Windows, and checks the default,
+each individual optional feature, and the all-feature build on Ubuntu. It does
+not run every pairwise combination. The C smoke job currently builds and runs
 `c_examples/basic_mutex.c` on Ubuntu, using the static library and
-`-pthread -ldl -lm`. The release workflow packages the C header plus a static C
-library for Ubuntu, macOS, and Windows. This establishes artifact availability on
-those platforms, but it is not a claim that the same C smoke execution runs on
-all three. The POSIX tracked-thread helpers require `pthread`; Windows consumers
+`-pthread -ldl -lm`. The release workflow validates and publishes the Rust crate;
+it does not
+produce prebuilt C libraries for these platforms. Build the C library from
+source. C smoke execution currently runs only on Ubuntu. The POSIX tracked-thread
+helpers require `pthread`; Windows consumers
 use the manual registration pattern in the [C Guide](c-guide.md#tracked-threads).
 
 Rust is the primary, fully configured interface. C exposes the tracked primitive

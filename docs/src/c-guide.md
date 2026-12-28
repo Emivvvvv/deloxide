@@ -5,22 +5,22 @@ detector and tracked synchronization through `include/deloxide.h`.
 
 ## Build and link
 
-Build the library and C API:
+The C ABI is built with the library; there is no separate `c-api` feature:
 
 ```console
-cargo build --release --features c-api
+cargo build --release
 ```
 
 Add other features when needed:
 
 ```console
 cargo build --release --features \
-  c-api,logging-and-visualization,lock-order-graph,stress-test
+  logging-and-visualization,stress-test
 ```
 
 Include `include/deloxide.h` and link the produced static or dynamic `deloxide`
 library. Exact filenames and platform libraries depend on the target. The
-repository's [`c_examples/basic_mutex.c`](../../c_examples/basic_mutex.c) is the
+repository's [`c_examples/basic_mutex.c`](https://github.com/Emivvvvv/deloxide/blob/main/c_examples/basic_mutex.c) is the
 smallest buildable example.
 
 ## Initialization and callback
@@ -142,10 +142,13 @@ With `logging-and-visualization`, pass a log path to `deloxide_init`, flush it
 with `deloxide_flush_logs`, and open it with `deloxide_showcase` or
 `deloxide_showcase_current`.
 
-With `stress-test`, C can enable random scheduling delays with
-`deloxide_enable_random_stress`, enable targeted component delays with
-`deloxide_enable_component_stress`, and return to normal scheduling with
-`deloxide_disable_stress`.
+With `stress-test`, call `deloxide_enable_random_stress` or
+`deloxide_enable_component_stress` **before** `deloxide_init`.
+`deloxide_disable_stress` also only changes the pending configuration before
+initialization. Each returns `1` after C initialization, so these functions
+cannot toggle a running detector; a build without the feature returns `-1`.
+Compiling `stress-test` disables the normal early exclusive fast paths even when
+no stress mode is selected. The C initializer does not enable lock-order checking.
 
 The C header is the exact API reference. This chapter focuses on correct
 lifecycle and common usage rather than duplicating every status-code comment.

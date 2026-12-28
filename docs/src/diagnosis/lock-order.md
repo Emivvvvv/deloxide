@@ -47,6 +47,10 @@ later path:    hold B, then acquire A    would add B ──► A
 result:        A ──► B ──► A             potential lock-order cycle
 ```
 
+Only operations that can block add an edge. Taking A with `try_lock` while holding B is a safe back-off, so it is not reported. A lock taken with `try_lock` is still held, so blocking on another lock after it does add an edge.
+
+The graph also knows how an `RwLock` was used. Two readers never form a cycle through the same lock, but a reader and a writer do.
+
 The report contains `source: LockOrderViolation`, a one-thread contextual `thread_cycle`, the requested `(thread, lock)` pair, and `lock_order_cycle: Some(...)`. The historical graph deliberately survives the individual critical sections that created its edges. Consequently it may expose a dangerous inversion that never manifested during a run, but it cannot prove concurrent blockage. An active wait-for graph instead contains current thread-to-incompatible-owner dependencies and is independently validated before producing `WaitForGraph`.
 
 ## Development and CI workflow

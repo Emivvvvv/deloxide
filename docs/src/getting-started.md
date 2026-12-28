@@ -56,8 +56,8 @@ second. Deloxide sees the active cycle and calls the callback.
 
 ```text
 source: WaitForGraph
-threads: [ThreadId(2), ThreadId(3)]
-waited locks: [(ThreadId(2), LockId(2)), (ThreadId(3), LockId(1))]
+threads: [2, 3]
+waited locks: [(2, 2), (3, 1)]
 ```
 
 Fix the program by choosing one lock order and using it on every path.
@@ -68,6 +68,6 @@ Run the complete example:
 cargo run --example diagnose_deadlock
 ```
 
-Source: [`examples/diagnose_deadlock.rs`](../../examples/diagnose_deadlock.rs).
+Source: [`examples/diagnose_deadlock.rs`](https://github.com/Emivvvvv/deloxide/blob/main/examples/diagnose_deadlock.rs).
 Continue with [Reading a report](diagnosis/reports.md) for self-deadlocks, `RwLock`,
 condition variables, and missing evidence.

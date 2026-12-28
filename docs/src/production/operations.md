@@ -94,11 +94,13 @@ retention, and access review as you would to any incident record. Do not let
 multiple processes reuse one filename.
 
 The current optional logger has an **unbounded ordinary-event queue**. The
-[correctness hardening report](../../correctness-hardening-report.md) records
+[correctness hardening report](https://github.com/Emivvvvv/deloxide/blob/main/docs/correctness-hardening-report.md) records
 that choosing a bounded drop, block, or coalescing policy still needs a separate
 saturation design and test. Accordingly, treat logging as incident evidence with
 memory and I/O capacity to monitor, rather than as a lossless audit trail with a
 fixed resource bound.
+
+Call `flush_logs` before a normal exit, otherwise the last records can be lost.
 
 When an incident requires the timeline, flush and open the process's current log
 from a controlled supervisor path with `showcase_this`, or use `showcase` for a

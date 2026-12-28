@@ -10,8 +10,8 @@ The default detector follows waits between threads using Deloxide's `Mutex`,
 the participating thread IDs and the lock each thread is trying to acquire.
 
 ```text
-ThreadId(2) waits for LockId(7), owned by ThreadId(3)
-ThreadId(3) waits for LockId(4), owned by ThreadId(2)
+2 waits for 7, owned by 3
+3 waits for 4, owned by 2
 ```
 
 That is a `WaitForGraph` report: an active cycle observed among tracked
@@ -40,7 +40,7 @@ Deloxide is designed to remain useful through the whole investigation:
 The Optimistic Fast Path keeps eligible uncontended Mutex and exclusive RwLock
 operations away from global graph work. The broader evaluation, methodology, and
 comparisons are described in the
-[Deloxide preprint](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=6389109)
+[Deloxide journal article](https://doi.org/10.1016/j.infsof.2026.108343)
 and the [performance chapter](production/performance.md).
 
 ## Custom callbacks

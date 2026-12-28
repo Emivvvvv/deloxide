@@ -41,7 +41,7 @@ when a bug rarely reproduces. [Choosing a mode](choosing-a-mode.md) explains
 the difference.
 
 Rust is the primary interface. C projects can build Deloxide as a library and
-use [`include/deloxide.h`](../../include/deloxide.h); see
+use [`include/deloxide.h`](https://github.com/Emivvvvv/deloxide/blob/main/include/deloxide.h); see
 [C integration](c-guide.md).
 
 For exact methods and types, use the [Rust API documentation](https://docs.rs/deloxide).

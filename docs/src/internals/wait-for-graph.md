@@ -24,7 +24,7 @@ physical operation:
 | Wait intent | Incompatible owners | Consequence |
 | --- | --- | --- |
 | `Mutex` | The one current Mutex owner, if any. | At most one derived edge. |
-| `RwRead` | The current RwLock writer, if any. | Other readers are compatible and create no edge. |
+| `RwRead` | The current RwLock writer, or the waiting writers if readers hold the lock and new reads are rejected. | Other readers are compatible and create no edge. |
 | `RwWrite` | The current writer plus every thread with a positive read count. | One waiter can have many outgoing edges; a reader upgrading in place includes itself. |
 
 Reader ownership is counted per thread. Two read guards held by the same thread
@@ -97,14 +97,14 @@ that need affected-waiter maintenance.
 
 The concrete RwLock behavior is mode-aware rather than a blanket refresh:
 
-- a successful nonblocking read counts the reader and refreshes indexed waiters;
+- a successful read refreshes indexed waiters, so waiting writers also wait for it;
 - the final read release removes edges from writers to that reader;
 - write completion clears the writer's own intent and refreshes indexed waiters;
 - write release removes edges to the released writer.
 
-Mutex completion and release perform lock-wide refresh. Condvar notification can
-register a woken thread's Mutex intent only when detector state has an actual
-Mutex owner; it does not make the notifying thread the target.
+Mutex completion and release perform lock-wide refresh. Condvar waiters are linked
+to the actual owner of their Mutex when that owner blocks, and unlinked when the
+Mutex is released. The notifying thread is never made the target.
 
 ## Why the graph uses thread-to-thread edges
 

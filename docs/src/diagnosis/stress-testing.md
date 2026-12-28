@@ -40,7 +40,7 @@ Deloxide::new()
     .expect("detector initialization");
 ```
 
-Component mode learns held-lock/acquisition relationships and preferentially delays paths in the same component or reverse order:
+Component mode learns held-lock/acquisition relationships and delays paths in the same component. Locks that are held together belong to the same component, and components are merged when a thread connects them:
 
 ```rust,no_run
 # extern crate deloxide;
@@ -72,7 +72,7 @@ Deloxide::new()
     .expect("detector initialization");
 ```
 
-[`preemption_probability`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#structfield.preemption_probability) is the chance (0.0 through 1.0) that random mode chooses a pre-acquisition delay. [`min_delay_us`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#structfield.min_delay_us) and [`max_delay_us`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#structfield.max_delay_us) bound that sampled delay in microseconds. [`preempt_after_release`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#structfield.preempt_after_release) yields after tracked lock release; it is a scheduler yield, not an additional timed sleep.
+[`preemption_probability`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#structfield.preemption_probability) is the chance (0.0 through 1.0) that random mode chooses a pre-acquisition delay. [`min_delay_us`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#structfield.min_delay_us) and [`max_delay_us`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#structfield.max_delay_us) bound that sampled delay in microseconds. [`preempt_after_release`](https://docs.rs/deloxide/1.1.0/deloxide/struct.StressConfig.html#structfield.preempt_after_release) yields after the lock is released and free for other threads; it is a scheduler yield, not an additional timed sleep.
 
 Start low to keep ordinary tests quick, then increase only a focused reproduction:
 

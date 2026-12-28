@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://crates.io/crates/deloxide"><img src="https://img.shields.io/crates/v/deloxide.svg" alt="crates.io release"></a>
   <a href="https://docs.rs/deloxide"><img src="https://docs.rs/deloxide/badge.svg" alt="docs.rs"></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.85%2B-black.svg" alt="Rust 1.85+"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-edition%202024-black.svg" alt="Rust edition 2024"></a>
   <a href="https://github.com/Emivvvvv/deloxide/actions/workflows/ci.yml"><img src="https://github.com/Emivvvvv/deloxide/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://crates.io/crates/deloxide"><img src="https://img.shields.io/crates/d/deloxide.svg" alt="downloads"></a>
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green.svg" alt="MIT or Apache-2.0"></a>
@@ -68,16 +68,14 @@ interactive visualization in one toolkit.
 
 | Feature | STD | PL+DD | ND | **DX** |
 | :--- | :---: | :---: | :---: | :---: |
-| **Mutex overhead** | 0.88× | 1.00× | 1063.33× | **1.09×** |
-| **Raytracing at 1080p** | 0.94× | 1.00× | 17.96× | **0.91× (faster)** |
 | **Detection method** | None | Async (poll) | Synchronous | **Synchronous (instant)** |
 | **Lock-order analysis** | No | No | No | **Yes** |
 | **Stress testing** | No | No | No | **Yes** |
 | **Visualization** | No | No | Text dump | **Interactive URL** |
-| **False-positive rate in evaluated WFG controls** | N/A | Zero | Zero | **Zero** |
 
 *STD = `std::sync`, PL+DD = `parking_lot` with `deadlock_detection`, ND =
-`no_deadlocks`, DX = Deloxide. Results are from the full evaluation.*
+`no_deadlocks`, DX = Deloxide. Detection modes are compared here; measured costs
+depend on the workload.*
 
 See [Why Deloxide](https://emivvvvv.github.io/deloxide/comparison.html) for the
 detection-model differences behind the table.
@@ -118,8 +116,8 @@ produces evidence like:
 
 ```text
 source: WaitForGraph
-thread_cycle: [ThreadId(2), ThreadId(3)]
-thread_waiting_for_locks: [(ThreadId(2), LockId(7)), (ThreadId(3), LockId(4))]
+thread_cycle: [2, 3]
+thread_waiting_for_locks: [(2, 7), (3, 4)]
 ```
 
 Run the complete example:
@@ -130,28 +128,23 @@ cargo run --example diagnose_deadlock
 
 ## Performance evaluation
 
-The full evaluation tested isolated lock latency, heavily contended Mutex and
-RwLock workloads, deterministic deadlock detection, timing-sensitive
-manifestation, nine complex deadlock-free patterns, and a shared-state raytracer.
+These numbers come from the [Deloxide journal article](https://doi.org/10.1016/j.infsof.2026.108343).
+They were measured with **Deloxide 1.0.0** on an Apple M1 Pro (8 cores, 16 GB RAM,
+macOS). Later versions have not been measured with the full study yet.
 
-| Evaluated result                                 | PL+DD | ND | **Deloxide** |
-|--------------------------------------------------| ---: | ---: | ---: |
-| Mutex lock latency                               | 9.9 ns | 10,527 ns | **10.8 ns** |
-| 1080p raytracing                                 | 18.32 s | 329.1 s | **16.67 s** |
-| Average passive manifestation                    | 63.2% | 89.6% | 57.2% |
-| Manifestation with stress testing                | N/A | N/A | **99.6%** |
-| False deadlock reports across nine safe patterns | Zero | Zero | **Zero** |
+| Measurement from the paper | PL+DD | Deloxide 1.0.0 |
+| --- | ---: | ---: |
+| Uncontended Mutex latency | 9.9 ns | 10.8 ns |
+| Producer-consumer, 4 × 4 threads | 0.22 ms | 0.28 ms |
+| Producer-consumer, 64 × 64 threads | 7.60 ms | 20.2 ms |
+| Concurrent RwLock reads, 64 threads | 13.9 ms | 10.6 ms |
+| 1080p ray tracer | 18.32 s | 16.67 s |
 
-The focused 1.1 microbenchmark measured an uncontended Deloxide Mutex at
-**9.12 ns** and the same-harness `parking_lot` Mutex at **10.28 ns**. This short
-run is encouraging, but it is too narrow to claim better general performance. It
-does show that the latest correctness fixes introduced no material default
-fast-path overhead.
+With component-based stress testing, 99.6% of the latent deadlocks showed up in
+the study, compared to 62.5% for the baseline.
 
 The [performance chapter](https://emivvvvv.github.io/deloxide/production/performance.html)
-contains the methodology, complete tables, limitations, and reproduction record.
-The broader study is available as the
-[Deloxide preprint](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=6389109).
+has the full tables and the later focused measurements.
 
 ## Features and modes
 

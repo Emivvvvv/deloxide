@@ -46,9 +46,9 @@ deliberately not an all-or-nothing reconfiguration:
 - With `logging-and-visualization`, the global logger has its own `OnceLock`.
   The first logger successfully installed receives later events. An earlier
   `no_logging()` start leaves that slot empty, so a later start can install the
-  first logger. Once installed, a later log path does not replace it, although
-  that later `start()` still attempts to create its configured logger before the
-  one-time install and can return an I/O error.
+  first logger. Once installed, a later log path does not replace it and its
+  file is not opened. If opening the first log file fails, `start()` returns an
+  error and logging can be started again.
 - With `lock-order-graph`, a later start with checking enabled creates or replaces
   the detector's order graph with a new graph. A later start with checking
   disabled does not remove an order graph that already exists.

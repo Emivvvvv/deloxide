@@ -27,18 +27,23 @@ Condvar notifier.
 RwLock ownership has two different representations:
 
 - `writer_owner` is a per-lock atomic hint for the one possible writer;
-- `rwlock_readers` is a detector map of thread IDs to positive recursion counts.
+- `readers` is a per-lock list with the thread ID of every live read guard.
 
-A read conflicts only with the current writer. A write conflicts with the current
-writer and every thread in the reader map. Reads therefore always attempt the
-physical lock while the global detector is held, even when uncontended. On each
-successful read, the detector increments that thread's count. Releasing one of
-several live read guards decrements the count; only the final release removes the
+A write conflicts with the current writer and every reader. A successful read adds
+its thread to the list of the lock and touches the detector only if a slow waiter is
+visible. When a thread has to wait, the detector copies the list into its
+`rwlock_readers` map. The waiter registers its contention before looking at the
+list and readers do the opposite, so at least one of them always sees the other.
+
+One thread can be listed several times. Only its final read release removes the
 reader identity and its writer dependency.
 
-This counting preserves the detector semantics of recursive or repeated reads by
-one thread. It does not override `parking_lot` fairness or promise that an
-additional read can never block when a writer is queued.
+A read conflicts with the current writer. It can also be blocked by a writer which is
+still waiting, because `parking_lot` stops new readers to not starve writers. If
+readers hold the lock and a read is still rejected, there must be such a writer, so
+the detector makes the read wait for the waiting writers. This includes a thread that
+reads the same lock again. A blocked reader repeats this check periodically because
+a writer can arrive later.
 
 A thread that holds a read guard and calls blocking `write()` remains among the
 write's incompatible readers. The derived self-edge is a one-thread upgrade
@@ -57,8 +62,9 @@ edges described in [Wait-For Graph](wait-for-graph.md).
 `src/core/locks/condvar.rs`:
 
 1. Hold a Mutex slow-waiter token for the entire wait and possible reacquisition.
-2. Add `(thread, mutex)` to the Condvar's detector queue.
-3. Clear the Mutex owner hint and report Mutex release to the detector.
+2. Clear the Mutex owner hint.
+3. Add `(thread, mutex)` to the Condvar's detector queue and release the Mutex in
+   the detector, in the same step.
 4. Let `parking_lot::Condvar` atomically release the physical mutex and park.
 5. On notification or timeout, return only after `parking_lot` has physically
    reacquired the mutex.
@@ -69,25 +75,28 @@ edges described in [Wait-For Graph](wait-for-graph.md).
 
 The token in step 1 is essential: during the interval when another thread can own
 the released Mutex, eligible fast-path owners observe contention and publish the
-real owner globally. On notification, detector code may create a wait intent for
-the woken thread only when an actual current Mutex owner is recorded. `notify_one`
-and `notify_all` never make the notifier the Mutex owner.
+real owner globally.
 
-Timeout follows the same physical reacquisition and cleanup sequence, but it does
-not have the same detector coverage as notification. Only `notify_one` and
-`notify_all` can install the synthetic Mutex wait intent described above. A pure
-timeout can therefore block while physically reacquiring the Mutex without that
-dependency appearing in the active WFG, unless a notification also selected the
-waiter. The boolean result describes whether `parking_lot` timed out; either way,
-the function returns with the Mutex guard reacquired.
+A waiter can't continue without its Mutex, even if it is still asleep. So when the
+owner of that Mutex is about to block, `link_condvar_waiters` adds a wait from each
+such waiter to the owner. The links are removed when the Mutex is released. This
+covers notifications, notifications sent without holding the Mutex, and timeouts in
+the same way. Doing it only when the owner blocks keeps normal Mutex operations
+cheap with many sleeping threads. `notify_one` and `notify_all` never make the
+notifier the Mutex owner.
+
+`parking_lot` panics if a Condvar is used with two different Mutexes at the same
+time. The Mutex is still locked in that case, so Deloxide restores its ownership
+state before the panic continues.
+
+The boolean result of `wait_timeout` describes whether `parking_lot` timed out;
+either way, the function returns with the Mutex guard reacquired.
 
 ## Nonblocking attempts leave no wait
 
 Failure of `Mutex::try_lock`, `RwLock::try_read`, or `RwLock::try_write` returns
 `None` without persisting a wait intent, adding a reverse waiter entry, or creating
-a WFG dependency. `try_read` still holds the detector during the physical attempt
-so a success can be counted atomically with detector state; a failure changes no
-reader or wait state.
+a WFG dependency. They are not checked by the lock-order graph either.
 
 Successful nonblocking exclusive attempts publish an owner and may become globally
 tracked when slow waiters exist or the lock-order feature is compiled. They remain
@@ -100,6 +109,13 @@ with acquire ordering. Slow-waiter registration and token drop use acquire-relea
 read-modify-write operations; waiter observation uses an acquire load. Together
 with the global detector mutex, those orderings publish the metadata used by the
 contention handshake.
+
+Blocking operations try a few more times before the slow path. This is bounded, and
+an operation that still can't get the lock registers its wait as usual.
+
+The exclusive fast path has no memory fence, so an owner and a waiter that arrive at
+the same moment can miss each other. A waiter that sees no owner looks a few more
+times before it blocks. This keeps the cost on the slow path.
 
 The physical `parking_lot` guard still supplies synchronization for application
 data. Do not infer that Deloxide's atomics extend the protected critical section
@@ -115,7 +131,7 @@ explicitly deferred.
 | Operation shape | Detector work |
 | --- | --- |
 | Eligible uncontended Mutex/RwLock write | Constant local owner and contention atomics; no WFG allocation or traversal in the default build. |
-| RwLock read | Global detector mutex plus expected hash-map updates, even when physically uncontended. |
+| Uncontended RwLock read | One local update in the reader list on acquire and one on release; no detector access in the default build. |
 | Contended wait | Slow-waiter atomics, detector-held physical recheck, intent/index updates, owner resolution, and zero or more graph path searches. |
 | Ownership change | Mode-specific owner update and affected edge removal or refresh; cost depends on indexed waiters and incompatible owners. |
 | Candidate validation | Every cycle edge plus mode-aware current-owner resolution; a write wait can enumerate all current readers. |

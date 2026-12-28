@@ -18,8 +18,9 @@ or may only be reported at the next polling interval.
 
 **Synchronous graph analysis**, represented in the evaluation by
 `no_deadlocks`, updates a global model around lock operations and finds cycles
-immediately. The full evaluation shows why that approach is normally
-treated as a debugging configuration rather than an always-on production path.
+immediately. The historical evaluation measured substantial overhead for that
+configuration;
+its cost should be checked against the workload under investigation.
 
 **Deloxide** combines synchronous active detection with an Optimistic Fast Path.
 Eligible uncontended Mutex and exclusive RwLock operations avoid global graph
@@ -31,17 +32,29 @@ stress, logging, and visualization only when the investigation needs them.
 
 | Feature | STD | PL+DD | ND | **DX** |
 | :--- | :---: | :---: | :---: | :---: |
-| **Mutex overhead** | 0.88× | 1.00× | 1063.33× | **1.09×** |
-| **Raytracing at 1080p** | 0.94× | 1.00× | 17.96× | **0.91× (faster)** |
 | **Detection method** | None | Async (poll) | Synchronous | **Synchronous (instant)** |
 | **Lock-order analysis** | No | No | No | **Yes** |
 | **Stress testing** | No | No | No | **Yes** |
 | **Visualization** | No | No | Text dump | **Interactive URL** |
-| **False-positive rate in evaluated WFG controls** | N/A | Zero | Zero | **Zero** |
 
 *STD = `std::sync`, PL+DD = `parking_lot` with `deadlock_detection`, ND =
-`no_deadlocks`, DX = Deloxide. Ratios and observed false-positive results are from
-the full evaluation.*
+`no_deadlocks`, DX = Deloxide. The matrix describes detection modes and
+capabilities. Costs and observed correctness results need their own workload and
+version provenance.*
+
+## Measured cost needs context
+
+The committed July 29, 2026 default-feature run at runtime commit `baa9e89`
+measured an uncontended Deloxide Mutex median of 9.12 ns and a plain
+`parking_lot` Mutex median of 10.28 ns. This control did not enable
+`parking_lot` deadlock detection. In the separate ten-run 1080p raytracer,
+mean times were 23.75 s for Deloxide, 21.63 s for `parking_lot` with deadlock
+detection, and 23.48 s for `std::sync`. The application result does not show a
+Deloxide speedup.
+
+These are finite measurements on one Apple M1 Pro. The
+[performance chapter](production/performance.md) provides the raw-data links and
+keeps the earlier full-study tables separate from this re-evaluation.
 
 ## What Deloxide adds
 
@@ -57,8 +70,8 @@ Deloxide covers the full lifecycle of a concurrency defect:
   telemetry, or notify an application supervisor.
 - **Investigation:** structured logs become an interactive execution timeline and
   dependency graph.
-- **Production:** the Optimistic Fast Path keeps the default detector close to
-  primitive-baseline cost in the evaluated workloads.
+- **Production:** the Optimistic Fast Path avoids global graph work on eligible
+  uncontended exclusive operations; measure application impact before rollout.
 - **Integration:** Rust applications get guard-based wrappers and C applications
   use the same detector through the shipped header.
 
@@ -68,4 +81,4 @@ finding, reproducing, explaining, and monitoring the bug.
 
 The detailed methodology and results are in
 [Performance and benchmarks](production/performance.md) and the
-[Deloxide preprint](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=6389109).
+[Deloxide journal article](https://doi.org/10.1016/j.infsof.2026.108343).

@@ -32,7 +32,11 @@ the initial configuration with `no_logging`. When `lock-order-graph` is compiled
 lock-order checking is enabled by default; make the initial policy explicit with
 `with_lock_order_checking`, or use `no_lock_order_checking` for a controlled
 baseline. Stress compilation alone does not add delays: select random or
-component stress with its corresponding builder method.
+component stress with its corresponding builder method. Compiling `stress-test`
+still removes the normal early fast path for blocking Mutex and RwLock write
+acquisition, including with `StressMode::None`. Compiling `lock-order-graph`
+also makes exclusive acquisitions detector-visible even if runtime checking is
+disabled; disabling an optional mode does not restore default-build cost.
 
 ```rust,no_run
 # extern crate deloxide;
