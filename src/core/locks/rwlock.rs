@@ -231,9 +231,10 @@ impl<T> RwLock<T> {
                 detector::rwlock::complete_write(thread_id, self.id);
             }
 
+            // Detector already logs the acquisitions it tracks
             #[cfg(feature = "logging-and-visualization")]
             {
-                if logger::LOGGING_ENABLED.load(Ordering::Relaxed) {
+                if !tracked_globally && logger::LOGGING_ENABLED.load(Ordering::Relaxed) {
                     logger::log_interaction_event(thread_id, self.id, Events::RwWriteAcquired);
                 }
             }
@@ -337,9 +338,10 @@ impl<T> RwLock<T> {
                 detector::rwlock::record_write(thread_id, self.id);
             }
 
+            // Detector already logs the acquisitions it tracks
             #[cfg(feature = "logging-and-visualization")]
             {
-                if logger::LOGGING_ENABLED.load(Ordering::Relaxed) {
+                if !tracked_globally && logger::LOGGING_ENABLED.load(Ordering::Relaxed) {
                     logger::log_interaction_event(thread_id, self.id, Events::RwWriteAcquired);
                 }
             }

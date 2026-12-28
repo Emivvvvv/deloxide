@@ -267,6 +267,7 @@ where
 
     let mut detector = GLOBAL_DETECTOR.lock();
     if let Some(acquired) = try_acquire() {
+        logger::log_interaction_event(thread_id, lock_id, Events::MutexAttempt);
         let info = detector.complete_acquire(thread_id, lock_id);
         return (Some(acquired), info);
     }

@@ -166,9 +166,10 @@ impl<T> Mutex<T> {
                 detector::mutex::complete_acquire(thread_id, self.id);
             }
 
+            // Detector already logs the acquisitions it tracks
             #[cfg(feature = "logging-and-visualization")]
             {
-                if logger::LOGGING_ENABLED.load(Ordering::Relaxed) {
+                if !tracked_globally && logger::LOGGING_ENABLED.load(Ordering::Relaxed) {
                     logger::log_interaction_event(thread_id, self.id, Events::MutexAcquired);
                 }
             }
@@ -269,9 +270,10 @@ impl<T> Mutex<T> {
                 detector::mutex::record_acquire(thread_id, self.id);
             }
 
+            // Detector already logs the acquisitions it tracks
             #[cfg(feature = "logging-and-visualization")]
             {
-                if logger::LOGGING_ENABLED.load(Ordering::Relaxed) {
+                if !tracked_globally && logger::LOGGING_ENABLED.load(Ordering::Relaxed) {
                     logger::log_interaction_event(thread_id, self.id, Events::MutexAcquired);
                 }
             }
