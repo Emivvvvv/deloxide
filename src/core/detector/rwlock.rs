@@ -202,18 +202,9 @@ impl Detector {
             self.rwlock_writer.insert(lock_id, writer);
         }
 
-        let has_readers = self
-            .rwlock_readers
-            .get(&lock_id)
-            .is_some_and(|readers| !readers.is_empty());
-        let has_writer = self.rwlock_writer.contains_key(&lock_id);
-        if (has_readers || has_writer)
-            && let Some(cycle) =
-                self.register_wait(thread_id, WaitIntent::new(lock_id, WaitMode::RwWrite))
-        {
-            return self.validated_deadlock_info(cycle);
-        }
-        None
+        // Always register the wait, the next owner will refresh our edges
+        let cycle = self.register_wait(thread_id, WaitIntent::new(lock_id, WaitMode::RwWrite))?;
+        self.validated_deadlock_info(cycle)
     }
 
     /// Update detector state after blocking write lock acquisition
@@ -384,6 +375,24 @@ mod tests {
 
         assert_eq!(info.thread_cycle, vec![1]);
         assert_eq!(info.thread_waiting_for_locks, vec![(1, 10)]);
+    }
+
+    #[test]
+    fn write_wait_is_registered_without_visible_owner() {
+        let mut detector = Detector::new();
+        detector.complete_write(1, 20);
+
+        // Old owner is gone from the detector but still holds the physical lock
+        assert!(detector.acquire_write_slow(1, 10, None).is_none());
+        detector.complete_write(2, 10);
+        assert_eq!(detector.wait_for_graph.outgoing(1), vec![2]);
+
+        let info = detector
+            .acquire_write_slow(2, 20, Some(1))
+            .expect("write/write cycle must be reported");
+        let mut cycle = info.thread_cycle;
+        cycle.sort_unstable();
+        assert_eq!(cycle, vec![1, 2]);
     }
 
     #[test]
