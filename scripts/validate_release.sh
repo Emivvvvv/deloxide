@@ -13,7 +13,8 @@ fi
 grep -Fq "## [${package_version}]" CHANGELOG.md
 cargo fmt --all -- --check
 cargo clippy --lib --bins --examples --all-features -- -D warnings
-cargo test --lib
+cargo test --lib --tests
+cargo test --all-features --lib --tests
 scripts/check_docs.sh
 if [[ "${DELOXIDE_ALLOW_DIRTY:-0}" == "1" ]]; then
   cargo package --allow-dirty
