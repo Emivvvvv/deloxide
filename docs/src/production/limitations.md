@@ -7,7 +7,8 @@ see, what it can't see, and how to read its reports.
 
 `DeadlockSource::WaitForGraph` is an **active deadlock**. The threads in the report are
 blocked and wait for each other. Before sending the report, Deloxide checks every wait
-in the cycle again with the current lock owners.
+in the cycle again with the current lock owners. The tests look for false reports, but
+this is not a formal proof that one can never happen.
 
 `DeadlockSource::LockOrderViolation` is a **possible deadlock**. It comes from the
 optional lock-order graph and means that locks were taken in a conflicting order at
@@ -61,6 +62,9 @@ hangs without a report, look at its thread stacks and check for untracked locks.
 [watchdog](../diagnosis/troubleshooting.md) helps to notice such hangs.
 
 ## When reports arrive
+
+The timestamp in a report is the time of the detection. The threads can be blocked for
+some time before that.
 
 Callbacks run one after another on their own thread. A slow callback delays the next
 report. If the process exits first, a callback or a log write may not finish, so keep the

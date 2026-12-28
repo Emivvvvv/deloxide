@@ -43,7 +43,7 @@ stress, logging, and visualization only when the investigation needs them.
 In the journal article, an uncontended Mutex took 10.8 ns with Deloxide 1.0.0 and 9.9 ns
 with `parking_lot` and its deadlock detection. `no_deadlocks` took 10,527 ns. The
 [performance chapter](production/performance.md) has all the results, including the cases
-where Deloxide is slower.
+where Deloxide is slower, and the raw data of a later run with Deloxide 1.1.0.
 
 ## What Deloxide adds
 

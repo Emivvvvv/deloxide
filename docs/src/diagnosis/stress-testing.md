@@ -103,6 +103,10 @@ let _ = (gentle, aggressive); // call start() in the isolated test process
 
 In the Deloxide article, component stress made 99.6% of the tested deadlocks happen. See
 the [results for each scenario](../production/performance.md#finding-deadlocks-with-stress-testing).
+This chart shows the July 2026 run with Deloxide 1.1.0, 1,000 runs for each bar:
+
+![How often each deadlock happened in each stress mode](../assets/manifestation-rate.svg)
+
 Your program can behave differently.
 
 Validate a fix with deterministic synchronization and normal tests. Stress may turn a potential [`LockOrderViolation`](lock-order.md) into an active `WaitForGraph` report, but failure to do so only means the tested schedules did not manifest the cycle.

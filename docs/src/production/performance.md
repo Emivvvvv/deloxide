@@ -1,15 +1,24 @@
 # Performance and benchmarks
 
-The numbers on this page are from **Deloxide 1.0.0**, measured on an Apple M1 Pro
-(8 cores, 16 GB RAM, macOS) for the journal article
-[“Deloxide: Low-overhead real-time deadlock detection and visualization framework for Rust”](https://doi.org/10.1016/j.infsof.2026.108343).
-Later versions have not been measured with the full study yet.
+This page has two sets of measurements, both from an Apple M1 Pro with 16 GB RAM:
+
+- the [journal article](#article-results-deloxide-100), with Deloxide 1.0.0; and
+- a [smaller run from July 2026](#july-2026-results-deloxide-110), with Deloxide 1.1.0
+  and its raw data.
+
+They were not measured under the same conditions, so don't compare a number from one set
+with a number from the other. 1.2.0 has not been measured this way yet.
 
 Abbreviations: **STD** = `std::sync`; **PL+DD** = `parking_lot` with
 `deadlock_detection`; **ND** = `no_deadlocks`; **DX** = Deloxide default;
 **DX (LOG)** = logging and visualization; **DX (COMP)** = component stress.
 
-## Single lock operations
+## Article results (Deloxide 1.0.0)
+
+These numbers are from
+[“Deloxide: Low-overhead real-time deadlock detection and visualization framework for Rust”](https://doi.org/10.1016/j.infsof.2026.108343).
+
+### Single lock operations
 
 | Metric | STD | PL+DD | **DX** | DX (LOG) | DX (COMP) | ND |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -29,7 +38,7 @@ RwLock tracks its own readers.
 Logging adds an event for each operation. Component stress adds delays on purpose, so
 its numbers are not the cost of running Deloxide in production.
 
-## Many threads on the same locks
+### Many threads on the same locks
 
 | Producer-consumer | PL+DD | **DX** | DX (COMP) | ND |
 | :--- | ---: | ---: | ---: | ---: |
@@ -48,7 +57,7 @@ its numbers are not the cost of running Deloxide in production.
 Deloxide is close to PL+DD with a few threads. It is slower with 64x64 threads that
 mostly write, and faster with 16 or more threads that mostly read.
 
-## Ray tracer
+### Ray tracer
 
 Eight threads render a scene and write the result to a shared framebuffer. A 1080p
 frame takes 129,600 lock acquisitions.
@@ -60,10 +69,10 @@ frame takes 129,600 lock acquisitions.
 | **DX (default)** | **0.80 s ± 0.00** | **3.18 s ± 0.01** | **7.09 s ± 0.03** | **16.67 s ± 0.09** |
 | **ND** | 33.0 s ± 31.4 | 220.9 s ± 182 | 192.9 s ± 281 | 329.1 s ± 554 |
 
-In the article, Deloxide is about 9% faster than PL+DD at 1080p. In a later run with
-Deloxide 1.1.0 on the same type of machine, it was about 9.8% slower than PL+DD.
+Deloxide is about 9% faster than PL+DD at 1080p here. The
+[July run](#ray-tracer-1080p) gave a different result.
 
-## Finding deadlocks with stress testing
+### Finding deadlocks with stress testing
 
 Some deadlocks only happen with an unlucky timing. This table shows how often each
 deadlock really happened when the same program ran many times:
@@ -80,7 +89,7 @@ deadlock really happened when the same program ran many times:
 Component stress makes these deadlocks happen almost every time. See
 [Stress testing](../diagnosis/stress-testing.md) to use it in your tests.
 
-## Programs without a deadlock
+### Programs without a deadlock
 
 Nine programs that look risky but can't deadlock were used to check for false reports:
 
@@ -109,6 +118,57 @@ Five of these programs were also timed:
 | Read dominated | 1.69 s | **1.82 s** | 19.30 s |
 | Producer-consumer | 0.57 s | **0.62 s** | 14.09 s |
 | Four hierarchy | 0.62 s | **0.61 s** | 11.73 s |
+
+## July 2026 results (Deloxide 1.1.0)
+
+Measured on July 29, 2026 with Rust 1.90.0-nightly on macOS. The
+[measurement record](https://github.com/Emivvvvv/deloxide/blob/main/docs/performance/evaluation-2026-07-29.md) has the
+exact commands and environment.
+
+### Uncontended operations
+
+| Operation | Median | 95% interval |
+| --- | ---: | ---: |
+| Deloxide Mutex | 9.12 ns | 9.07 to 9.22 ns |
+| `parking_lot` Mutex | 10.28 ns | 9.95 to 10.50 ns |
+| Deloxide RwLock write | 9.17 ns | 9.08 to 9.21 ns |
+| Deloxide RwLock read | 58.07 ns | 54.06 to 62.78 ns |
+| Two threads sharing a Deloxide Mutex | 37.89 µs | 37.12 to 39.03 µs |
+
+![Mutex latency medians from July 2026](../assets/mutex-latency.svg)
+
+`parking_lot` was measured without its deadlock detection. The last row is the time to
+create two threads, lock 32 times in each and join them.
+[Raw data](https://github.com/Emivvvvv/deloxide/blob/main/docs/performance/results/2026-07-29-fast-path.csv)
+
+### Ray tracer, 1080p
+
+Ten runs for each configuration:
+
+| Configuration | Mean | Fastest | Slowest |
+| --- | ---: | ---: | ---: |
+| STD | 23.48 s | 17.65 s | 33.83 s |
+| PL+DD | 21.63 s | 18.94 s | 24.24 s |
+| Deloxide | 23.75 s | 20.94 s | 26.97 s |
+
+The Deloxide mean is about 9.8% higher than PL+DD. The runs varied a lot, STD alone
+ranges from 17.7 to 33.8 seconds, so this is weak evidence for a real difference.
+[Raw data](https://github.com/Emivvvvv/deloxide/blob/main/docs/performance/results/2026-07-29-raytracer.csv)
+
+### Stress testing
+
+Each deadlock ran 1,000 times in each mode. The table shows how often it happened:
+
+| Scenario | Default | Random | Aggressive | Component |
+| --- | ---: | ---: | ---: | ---: |
+| Two locks | 17.0% | 59.1% | 83.7% | 99.9% |
+| Three-lock cycle | 80.2% | 97.9% | 99.8% | 100.0% |
+| Dining philosophers | 36.3% | 69.0% | 86.9% | 99.9% |
+| RwLock cycle | 33.6% | 70.8% | 87.3% | 100.0% |
+| Five-lock cycle | 100.0% | 100.0% | 100.0% | 100.0% |
+| **Average** | **53.4%** | **79.4%** | **91.5%** | **99.96%** |
+
+[Raw data](https://github.com/Emivvvvv/deloxide/blob/main/docs/performance/results/2026-07-29-manifestation.csv)
 
 ## Measure your own program
 

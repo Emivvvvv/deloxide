@@ -101,6 +101,8 @@ is supporting incident evidence.
 - [Rust API on docs.rs](https://docs.rs/deloxide/1.2.0/deloxide/)
 - [Public C header](https://github.com/Emivvvvv/deloxide/blob/main/include/deloxide.h)
 - [Source repository and issues](https://github.com/Emivvvvv/deloxide)
+- [July 2026 measurements](https://github.com/Emivvvvv/deloxide/blob/main/docs/performance/evaluation-2026-07-29.md)
+- [Microbenchmark notes](https://github.com/Emivvvvv/deloxide/blob/main/docs/performance/microbench-methodology.md)
 - [Releases](https://github.com/Emivvvvv/deloxide/releases)
 - [Changelog](https://github.com/Emivvvvv/deloxide/blob/main/CHANGELOG.md)
 - [Contributing guide](https://github.com/Emivvvvv/deloxide/blob/main/CONTRIBUTING.md)

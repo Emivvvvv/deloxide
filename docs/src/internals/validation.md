@@ -96,6 +96,9 @@ real deadlock are blocked, so their locks can't change during this check.
 Locks and threads that don't use Deloxide are not part of the validation. See
 [Coverage and limitations](../production/limitations.md).
 
+When a thread exits, its graph edges are removed, but some Condvar and wait records can
+stay in the detector.
+
 ## Keep lock-order certainty separate
 
 The optional lock-order graph asks whether observed historical acquisitions form
