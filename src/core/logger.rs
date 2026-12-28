@@ -24,15 +24,13 @@ mod enabled {
     use chrono::Utc;
     use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
     use serde::Serialize;
-    use std::fs::{File, OpenOptions};
+    use std::fs::OpenOptions;
     use std::io::{BufWriter, Write};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, OnceLock};
     use std::thread;
     use std::time::Duration;
-
-    const DEFAULT_LOG_PATH: &str = "deadlock_detection_{timestamp}.log";
 
     /// Structure for a single log entry representing a thread or lock event
     #[derive(Debug, Serialize, Clone)]
@@ -62,8 +60,8 @@ mod enabled {
         LogEntry(LogEntry),
         /// Write a terminal deadlock record
         Deadlock(DeadlockInfo),
-        /// Flush all pending entries to disk and signal completion
-        Flush(Sender<()>),
+        /// Flush all pending entries to disk and send back the result
+        Flush(Sender<std::result::Result<(), String>>),
     }
 
     /// Event logger for recording lock and thread operations
@@ -77,12 +75,6 @@ mod enabled {
         sequence: AtomicU64,
     }
 
-    impl Default for EventLogger {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
     impl Drop for EventLogger {
         fn drop(&mut self) {
             // Attempt to flush remaining logs when the logger is dropped
@@ -94,53 +86,6 @@ mod enabled {
     }
 
     impl EventLogger {
-        /// Create a new logger that writes to the default log file
-        pub fn new() -> Self {
-            Self::with_file(DEFAULT_LOG_PATH).unwrap_or_else(|e| {
-                eprintln!(
-                    "Failed to create default logger: {e}. Falling back to simple file logger."
-                );
-                // If default log creation fails, create a simple logger with basic timestamp
-                let fallback_path = format!(
-                    "deadlock_detection_{}.log",
-                    Utc::now().format("%Y%m%d_%H%M%S")
-                );
-                Self::with_simple_file(&fallback_path).expect("Failed to create fallback logger")
-            })
-        }
-
-        /// Create a new logger that writes to a simple file without timestamp replacement
-        fn with_simple_file<P: AsRef<Path>>(path: P) -> Result<Self> {
-            let path_buf = path.as_ref().to_path_buf();
-
-            // Create directory if needed
-            if let Some(parent) = path_buf.parent()
-                && parent.to_string_lossy() != ""
-                && !parent.exists()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
-
-            // Update the global registry
-            CURRENT_LOG_FILE.lock().unwrap().replace(path_buf.clone());
-
-            // Create async logger thread
-            let (tx, rx) = unbounded::<LoggerCommand>();
-            let file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&path_buf)?;
-
-            // Spawn async writer thread
-            thread::spawn(move || async_logger_thread(file, rx));
-
-            Ok(EventLogger {
-                sender: tx,
-                sequence: AtomicU64::new(0),
-            })
-        }
-
         /// Create a new logger that writes to the specified file asynchronously
         ///
         /// This function sets up an asynchronous logging system with a background
@@ -148,27 +93,19 @@ mod enabled {
         /// to the writer thread via a channel for batched writing.
         ///
         /// # Arguments
-        /// * `path` - Path to the log file. If the filename contains "{timestamp}",
+        /// * `path` - Path to the log file. If the path contains "{timestamp}",
         ///   it will be replaced with the current timestamp.
         ///
         /// # Returns
-        /// A Result containing the configured EventLogger or an error if setup fails
+        /// The configured EventLogger and the path of its file, or an error if setup fails
         ///
         /// # Errors
         /// Returns an error if:
         /// - The directory containing the log file could not be created
         /// - The log file could not be opened for writing
         /// - The async logger thread could not be spawned
-        pub fn with_file<P: AsRef<Path>>(path: P) -> Result<Self> {
+        fn open<P: AsRef<Path>>(path: P) -> Result<(Self, PathBuf)> {
             let path_buf = path.as_ref().to_path_buf();
-
-            // Create directory if needed
-            if let Some(parent) = path_buf.parent()
-                && parent.to_string_lossy() != ""
-                && !parent.exists()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
 
             // Replace timestamp placeholder if present
             #[allow(clippy::literal_string_with_formatting_args)]
@@ -183,8 +120,13 @@ mod enabled {
                 path_buf
             };
 
-            // Update the global registry
-            CURRENT_LOG_FILE.lock().unwrap().replace(file_path.clone());
+            // Create directory if needed
+            if let Some(parent) = file_path.parent()
+                && parent.to_string_lossy() != ""
+                && !parent.exists()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
 
             // Create async logger thread
             let (tx, rx) = unbounded::<LoggerCommand>();
@@ -197,10 +139,11 @@ mod enabled {
             // Spawn async writer thread
             thread::spawn(move || async_logger_thread(file, rx));
 
-            Ok(EventLogger {
+            let logger = EventLogger {
                 sender: tx,
                 sequence: AtomicU64::new(0),
-            })
+            };
+            Ok((logger, file_path))
         }
 
         /// Log any event
@@ -260,13 +203,15 @@ mod enabled {
         /// Returns an error if:
         /// - The flush request could not be sent to the async thread
         /// - The flush confirmation was not received
+        /// - Any entry could not be written since the logger was created
         pub fn flush(&self) -> Result<()> {
             let (flush_tx, flush_rx) = bounded(1);
             self.sender.send(LoggerCommand::Flush(flush_tx))?;
 
             match flush_rx.recv_timeout(Duration::from_secs(10)) {
-                Ok(_) => Ok(()),
-                Err(_) => Err(anyhow::anyhow!(
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(anyhow!("Failed to write logs: {e}")),
+                Err(_) => Err(anyhow!(
                     "Flush operation timed out or logger thread unavailable"
                 )),
             }
@@ -336,14 +281,15 @@ mod enabled {
     ///
     /// This function runs in a dedicated thread and handles all file I/O operations.
     /// It receives log entries through a channel and writes them to disk in batches,
-    /// reducing the overhead of frequent disk writes.
+    /// reducing the overhead of frequent disk writes. The first error is kept and
+    /// returned by every flush after it, because the log is incomplete from then on.
     ///
     /// # Arguments
-    /// * `file` - The file to write log entries to
+    /// * `output` - The output to write log entries to
     /// * `rx` - Channel receiver for incoming logger commands
-    /// * `flushing` - Atomic flag indicating flush status
-    fn async_logger_thread(file: File, rx: Receiver<LoggerCommand>) {
-        let mut writer = BufWriter::new(file);
+    fn async_logger_thread<W: Write>(output: W, rx: Receiver<LoggerCommand>) {
+        let mut writer = BufWriter::new(output);
+        let mut first_error: Option<String> = None;
 
         // Loop until the channel is closed
         while let Ok(cmd) = rx.recv() {
@@ -353,6 +299,7 @@ mod enabled {
                         && let Err(e) = writeln!(writer, "{json}")
                     {
                         eprintln!("Logger write error: {e:?}");
+                        first_error.get_or_insert(e.to_string());
                     }
                 }
                 LoggerCommand::Deadlock(info) => {
@@ -373,13 +320,15 @@ mod enabled {
                         && let Err(e) = writeln!(writer, "{json}").and_then(|_| writer.flush())
                     {
                         eprintln!("Logger write error (deadlock): {e:?}");
+                        first_error.get_or_insert(e.to_string());
                     }
                 }
                 LoggerCommand::Flush(responder) => {
                     if let Err(e) = writer.flush() {
                         eprintln!("Logger flush error: {e:?}");
+                        first_error.get_or_insert(e.to_string());
                     }
-                    let _ = responder.send(());
+                    let _ = responder.send(first_error.clone().map_or(Ok(()), Err));
                 }
             }
         }
@@ -429,10 +378,30 @@ mod enabled {
         }
     }
 
-    pub fn init_logger(logger: EventLogger) {
+    /// Open the log file and enable logging
+    ///
+    /// Only the first call opens a file. The logger can't be replaced later, so
+    /// other calls must not touch any file or change the current log path.
+    ///
+    /// # Arguments
+    /// * `path` - Path to the log file
+    ///
+    /// # Errors
+    /// Returns an error if the log file could not be created. Logging can be
+    /// initialized again after an error.
+    pub fn init_logger<P: AsRef<Path>>(path: P) -> Result<()> {
+        // Held until the end so concurrent calls can't open two files
+        let mut current_log_file = CURRENT_LOG_FILE.lock().unwrap();
+        if GLOBAL_LOGGER.get().is_some() {
+            return Ok(());
+        }
+
+        let (logger, file_path) = EventLogger::open(path)?;
         if GLOBAL_LOGGER.set(logger).is_ok() {
+            current_log_file.replace(file_path);
             LOGGING_ENABLED.store(true, Ordering::Relaxed);
         }
+        Ok(())
     }
 
     pub fn log_thread_event(thread_id: ThreadId, parent_id: Option<ThreadId>, event: Events) {
@@ -468,6 +437,33 @@ mod enabled {
         with_logger(|logger| logger.log_deadlock(info));
     }
 
+    /// Write all pending log entries to the log file
+    ///
+    /// Log entries are written by a background thread, so call this before exiting
+    /// the program or reading the log file. Does nothing if logging is not enabled.
+    ///
+    /// # Returns
+    /// A Result that is Ok if all entries are written, or an error if it failed
+    ///
+    /// # Errors
+    /// Returns an error if:
+    /// - Any log entry could not be written
+    /// - The logger thread did not respond in time
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use deloxide::{Deloxide, flush_logs};
+    ///
+    /// Deloxide::new()
+    ///     .with_log("deadlock_log.json")
+    ///     .start()
+    ///     .expect("Failed to initialize detector");
+    ///
+    /// // ... run your program ...
+    ///
+    /// flush_logs().expect("Failed to write logs");
+    /// ```
     pub fn flush_logs() -> Result<()> {
         if let Some(logger) = GLOBAL_LOGGER.get() {
             logger.flush()
@@ -481,12 +477,16 @@ mod enabled {
         use super::*;
         use tempfile::TempDir;
 
+        fn open_logger(path: &Path) -> Result<EventLogger> {
+            EventLogger::open(path).map(|(logger, _)| logger)
+        }
+
         #[test]
         fn test_basic_logging() {
             let temp_dir = TempDir::new().unwrap();
             let log_path = temp_dir.path().join("basic.log");
 
-            let logger = EventLogger::with_file(&log_path).unwrap();
+            let logger = open_logger(&log_path).unwrap();
 
             // Log some events
             logger.log_event(1, 0, Events::ThreadSpawn, None, None);
@@ -512,7 +512,7 @@ mod enabled {
             let temp_dir = TempDir::new().unwrap();
             let log_path = temp_dir.path().join("flush_test.log");
 
-            let logger = EventLogger::with_file(&log_path).unwrap();
+            let logger = open_logger(&log_path).unwrap();
 
             // Log some events
             for i in 0..10 {
@@ -535,8 +535,8 @@ mod enabled {
             let log_path1 = temp_dir.path().join("log1.log");
             let log_path2 = temp_dir.path().join("log2.log");
 
-            let logger1 = EventLogger::with_file(&log_path1).unwrap();
-            let logger2 = EventLogger::with_file(&log_path2).unwrap();
+            let logger1 = open_logger(&log_path1).unwrap();
+            let logger2 = open_logger(&log_path2).unwrap();
 
             // Log different events to each logger
             logger1.log_thread_event(1, None, Events::ThreadSpawn);
@@ -571,7 +571,7 @@ mod enabled {
 
             {
                 // Create logger in a scope so it gets dropped
-                let logger = EventLogger::with_file(&log_path).unwrap();
+                let logger = open_logger(&log_path).unwrap();
                 logger.log_event(1, 0, Events::ThreadSpawn, None, None);
                 // Logger is dropped here, which should trigger flush
             }
@@ -583,6 +583,59 @@ mod enabled {
             let contents = std::fs::read_to_string(&log_path).unwrap();
             assert!(!contents.is_empty());
             assert!(contents.contains("\"thread_id\":1"));
+        }
+
+        #[test]
+        fn timestamp_in_directory_is_replaced() {
+            let temp_dir = TempDir::new().unwrap();
+            let (logger, path) =
+                EventLogger::open(temp_dir.path().join("{timestamp}").join("events.log")).unwrap();
+            logger.log_event(1, 0, Events::ThreadSpawn, None, None);
+            logger.flush().unwrap();
+
+            assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
+            let directories: Vec<_> = std::fs::read_dir(temp_dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert_eq!(directories, vec![path.parent().unwrap().to_path_buf()]);
+        }
+
+        /// Fails only for the first write
+        struct FailingWriter {
+            has_failed: bool,
+        }
+
+        impl Write for FailingWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.has_failed {
+                    return Ok(buf.len());
+                }
+                self.has_failed = true;
+                Err(std::io::Error::other("disk is full"))
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn flush_returns_earlier_write_errors() {
+            let (tx, rx) = unbounded();
+            thread::spawn(move || async_logger_thread(FailingWriter { has_failed: false }, rx));
+            let logger = EventLogger {
+                sender: tx,
+                sequence: AtomicU64::new(0),
+            };
+
+            logger.log_event(1, 0, Events::ThreadSpawn, None, None);
+            assert!(logger.flush().is_err());
+
+            // Next write works but the log is still incomplete
+            logger.log_event(2, 0, Events::ThreadSpawn, None, None);
+            let error = logger.flush().unwrap_err();
+            assert!(error.to_string().contains("disk is full"));
         }
     }
 }

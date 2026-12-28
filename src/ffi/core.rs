@@ -58,18 +58,14 @@ pub unsafe extern "C" fn deloxide_init(
         DEADLOCK_CALLBACK = callback;
 
         #[cfg(feature = "logging-and-visualization")]
-        let logger = if let Some(log_path) = log_path_option {
-            match logger::EventLogger::with_file(log_path) {
-                Ok(logger) => {
-                    IS_LOGGING_ENABLED.store(true, Ordering::SeqCst);
-                    Some(logger)
-                }
-                Err(_) => return -2, // Failed to initialize logger
+        {
+            if let Some(log_path) = log_path_option
+                && logger::init_logger(log_path).is_err()
+            {
+                return -2; // Failed to initialize logger
             }
-        } else {
-            IS_LOGGING_ENABLED.store(false, Ordering::SeqCst);
-            None
-        };
+            IS_LOGGING_ENABLED.store(log_path_option.is_some(), Ordering::SeqCst);
+        }
 
         #[cfg(not(feature = "logging-and-visualization"))]
         {
@@ -132,8 +128,6 @@ pub unsafe extern "C" fn deloxide_init(
                     None
                 }
             },
-            #[cfg(feature = "logging-and-visualization")]
-            logger,
         };
 
         // Initialize detector

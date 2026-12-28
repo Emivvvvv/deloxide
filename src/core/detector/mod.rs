@@ -15,7 +15,7 @@ use crate::core::graph::WaitForGraph;
 #[cfg(feature = "lock-order-graph")]
 use crate::core::graph::{LockMode, LockOrderEdge, LockOrderGraph};
 #[cfg(feature = "logging-and-visualization")]
-use crate::core::logger::{self, EventLogger};
+use crate::core::logger;
 
 use crate::core::types::{CondvarId, DeadlockInfo, LockId, ThreadId};
 #[cfg(feature = "logging-and-visualization")]
@@ -39,9 +39,6 @@ pub struct DetectorConfig {
     /// Stress testing configuration
     #[cfg(feature = "stress-test")]
     pub stress_config: Option<StressConfig>,
-    /// Logger for recording events
-    #[cfg(feature = "logging-and-visualization")]
-    pub logger: Option<EventLogger>,
 }
 
 // Global dispatcher for asynchronous deadlock callback execution
@@ -249,11 +246,6 @@ lazy_static::lazy_static! {
 pub fn init_detector(config: DetectorConfig) {
     let mut detector = GLOBAL_DETECTOR.lock();
     detector.set_deadlock_callback(config.callback);
-
-    #[cfg(feature = "logging-and-visualization")]
-    if let Some(logger) = config.logger {
-        logger::init_logger(logger);
-    }
 
     // Create lock order graph if enabled
     #[cfg(feature = "lock-order-graph")]

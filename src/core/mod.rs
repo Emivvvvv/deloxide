@@ -29,8 +29,6 @@ pub mod stress;
 pub use stress::{StressConfig, StressMode};
 
 use anyhow::Result;
-#[cfg(feature = "logging-and-visualization")]
-use logger::EventLogger;
 
 /// Deloxide configuration builder struct
 ///
@@ -298,6 +296,10 @@ impl Deloxide {
     /// After calling this method, the detector will begin monitoring lock
     /// operations and can detect deadlocks.
     ///
+    /// Call it once at the beginning of your program. The callback and the log file
+    /// of the first call are used until the program exits, later calls don't
+    /// replace them.
+    ///
     /// # Returns
     /// A Result that is Ok if initialization succeeded, or an error if it failed
     ///
@@ -332,11 +334,9 @@ impl Deloxide {
     pub fn start(self) -> Result<()> {
         // Initialize the logger if enabled
         #[cfg(feature = "logging-and-visualization")]
-        let logger = if let Some(log_path) = self.log_path {
-            Some(EventLogger::with_file(log_path)?)
-        } else {
-            None
-        };
+        if let Some(log_path) = self.log_path {
+            logger::init_logger(log_path)?;
+        }
 
         // Create configuration object
         let config = detector::DetectorConfig {
@@ -347,8 +347,6 @@ impl Deloxide {
             stress_mode: self.stress_mode,
             #[cfg(feature = "stress-test")]
             stress_config: self.stress_config,
-            #[cfg(feature = "logging-and-visualization")]
-            logger,
         };
 
         // Initialize the detector

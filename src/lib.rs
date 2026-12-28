@@ -251,6 +251,9 @@ pub use core::{
 pub use core::{StressConfig, StressMode};
 
 #[cfg(feature = "logging-and-visualization")]
+pub use core::logger::flush_logs;
+
+#[cfg(feature = "logging-and-visualization")]
 mod showcase;
 #[cfg(feature = "logging-and-visualization")]
 pub use showcase::{showcase, showcase_this};
