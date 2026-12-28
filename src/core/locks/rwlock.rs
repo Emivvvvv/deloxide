@@ -206,7 +206,7 @@ impl<T> RwLock<T> {
         }
 
         let slow_waiter = self.contention.register();
-        let (rechecked_guard, deadlock_info) = detector::rwlock::acquire_write_slow_with_recheck(
+        let (rechecked_guard, deadlocks) = detector::rwlock::acquire_write_slow_with_recheck(
             thread_id,
             self.id,
             || self.inner.try_write(),
@@ -216,7 +216,7 @@ impl<T> RwLock<T> {
             },
         );
 
-        if let Some(info) = deadlock_info {
+        for info in deadlocks {
             detector::deadlock_handling::process_deadlock(info);
         }
 

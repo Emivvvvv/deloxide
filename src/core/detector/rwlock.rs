@@ -193,14 +193,6 @@ impl Detector {
         // Log the attempt
         logger::log_interaction_event(thread_id, lock_id, Events::RwWriteAttempt);
 
-        #[cfg(feature = "lock-order-graph")]
-        if self.lock_order_graph.is_some()
-            && self.thread_holds.get(&thread_id).map_or(0, |h| h.len()) >= 1
-            && let Some(lock_cycle) = self.check_lock_order_violation(thread_id, lock_id)
-        {
-            return Some(self.extract_lock_order_violation_info(thread_id, lock_id, lock_cycle));
-        }
-
         if let Some(writer) = potential_writer {
             self.rwlock_writer.insert(lock_id, writer);
         }
@@ -321,7 +313,7 @@ pub fn acquire_write_slow_with_recheck<T, F, H>(
     lock_id: LockId,
     try_acquire: F,
     writer_hint: H,
-) -> (Option<T>, Option<DeadlockInfo>)
+) -> (Option<T>, Vec<DeadlockInfo>)
 where
     F: FnOnce() -> Option<T>,
     H: FnOnce() -> Option<ThreadId>,
@@ -340,11 +332,19 @@ where
     let mut detector = GLOBAL_DETECTOR.lock();
     if let Some(acquired) = try_acquire() {
         let info = detector.complete_write(thread_id, lock_id);
-        return (Some(acquired), info);
+        return (Some(acquired), info.into_iter().collect());
     }
 
-    let info = detector.acquire_write_slow(thread_id, lock_id, writer_hint());
-    (None, info)
+    let mut deadlocks = Vec::new();
+
+    // A lock order violation must not hide an active deadlock, report both
+    #[cfg(feature = "lock-order-graph")]
+    if let Some(lock_cycle) = detector.check_lock_order_violation(thread_id, lock_id) {
+        deadlocks.push(detector.extract_lock_order_violation_info(thread_id, lock_id, lock_cycle));
+    }
+
+    deadlocks.extend(detector.acquire_write_slow(thread_id, lock_id, writer_hint()));
+    (None, deadlocks)
 }
 
 /// Complete write lock acquisition after blocking
