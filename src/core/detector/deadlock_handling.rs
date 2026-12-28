@@ -36,6 +36,11 @@ impl Detector {
             return Vec::new();
         }
 
+        // A thread waiting for itself is always a real deadlock
+        if cycle.len() == 1 {
+            return cycle.to_vec();
+        }
+
         // Get locks held by the first thread in the cycle
         let mut iter = cycle.iter();
         let first = *iter.next().unwrap();
