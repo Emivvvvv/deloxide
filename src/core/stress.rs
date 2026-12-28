@@ -6,6 +6,7 @@
 use crate::core::types::{LockId, ThreadId};
 use fxhash::FxHashMap;
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -72,83 +73,75 @@ impl StressConfig {
 /// State for tracking lock relationships
 #[derive(Default)]
 struct ComponentTracker {
-    /// Maps locks to their component IDs
-    components: FxHashMap<LockId, usize>,
-    /// Records lock acquisition order
-    acquisitions: Vec<(LockId, LockId)>,
+    /// Maps locks to their component IDs (ID of a lock which was in the component)
+    components: FxHashMap<LockId, LockId>,
 }
 
 impl ComponentTracker {
-    fn new() -> Self {
-        Default::default()
-    }
-
+    /// Put two locks into the same component
+    ///
+    /// If they already belong to different components, these components are merged.
     fn record_acquisition(&mut self, from_lock: LockId, to_lock: LockId) {
-        self.acquisitions.push((from_lock, to_lock));
+        let from_comp = *self.components.entry(from_lock).or_insert(from_lock);
+        let to_comp = *self.components.entry(to_lock).or_insert(from_comp);
 
-        // Assign components (simple approach)
-        if !self.components.contains_key(&from_lock) {
-            let comp_id = self.components.len();
-            self.components.insert(from_lock, comp_id);
-        }
-
-        if !self.components.contains_key(&to_lock) {
-            let from_comp = *self.components.get(&from_lock).unwrap();
-            self.components.insert(to_lock, from_comp);
+        if from_comp != to_comp {
+            for component in self.components.values_mut() {
+                if *component == to_comp {
+                    *component = from_comp;
+                }
+            }
         }
     }
 
+    /// Check if two locks are in the same component (potential cycle)
     fn should_delay(&self, from_lock: LockId, to_lock: LockId) -> bool {
-        let from_comp = self
-            .components
+        self.components
             .get(&from_lock)
-            .copied()
-            .unwrap_or(usize::MAX);
-        let to_comp = self.components.get(&to_lock).copied().unwrap_or(usize::MAX);
-
-        // If both locks are in the same component (potential cycle)
-        if from_comp == to_comp && from_comp != usize::MAX {
-            return true;
-        }
-
-        // If there's a reverse acquisition pattern
-        self.acquisitions
-            .iter()
-            .any(|&(f, t)| f == to_lock && t == from_lock)
-    }
-}
-
-/// Global state for stress testing
-struct StressState {
-    /// Track lock relationships
-    tracker: ComponentTracker,
-    /// Count preemptions per lock
-    preemption_counts: FxHashMap<LockId, usize>,
-}
-
-impl StressState {
-    fn new() -> Self {
-        StressState {
-            tracker: ComponentTracker::new(),
-            preemption_counts: FxHashMap::default(),
-        }
+            .is_some_and(|component| self.components.get(&to_lock) == Some(component))
     }
 
-    fn record_acquisition(&mut self, from_lock: LockId, to_lock: LockId) {
-        self.tracker.record_acquisition(from_lock, to_lock);
-    }
-
-    fn should_delay_component(&self, from_lock: LockId, to_lock: LockId) -> bool {
-        self.tracker.should_delay(from_lock, to_lock)
-    }
-
-    fn track_preemption(&mut self, lock_id: LockId) {
-        *self.preemption_counts.entry(lock_id).or_insert(0) += 1;
+    /// Forget a destroyed lock
+    fn remove_lock(&mut self, lock_id: LockId) {
+        self.components.remove(&lock_id);
     }
 }
 
 lazy_static::lazy_static! {
-    static ref STRESS_STATE: Mutex<StressState> = Mutex::new(StressState::new());
+    static ref COMPONENTS: Mutex<ComponentTracker> = Mutex::new(ComponentTracker::default());
+}
+
+/// Forget a destroyed lock in component-based stress testing
+///
+/// # Arguments
+/// * `lock_id` - ID of the destroyed lock
+pub fn remove_lock(lock_id: LockId) {
+    COMPONENTS.lock().remove_lock(lock_id);
+}
+
+/// Whether to yield after lock releases
+static YIELD_AFTER_RELEASE: AtomicBool = AtomicBool::new(false);
+
+/// Enable or disable yielding after lock releases
+pub fn set_yield_after_release(is_enabled: bool) {
+    YIELD_AFTER_RELEASE.store(is_enabled, Ordering::Relaxed);
+}
+
+/// Yields when a lock guard is dropped if stress testing wants it
+///
+/// This must be the last field of a guard. Fields are dropped in order, so the lock
+/// is already free here and other threads can take it.
+pub(crate) struct ReleaseYield;
+
+#[cfg(feature = "stress-test")]
+impl Drop for ReleaseYield {
+    fn drop(&mut self) {
+        if YIELD_AFTER_RELEASE.load(Ordering::Relaxed) {
+            #[cfg(test)]
+            tests::ON_YIELD.with_borrow(|hook| hook.iter().for_each(|hook| hook()));
+            thread::yield_now();
+        }
+    }
 }
 
 /// Apply a delay to the current thread
@@ -184,11 +177,6 @@ pub fn try_random_preemption(
     let mut rng = rng();
 
     if rng.random_range(0..1_000_000) < prob_int {
-        // Track this preemption
-        let mut state = STRESS_STATE.lock();
-        state.track_preemption(lock_id);
-        drop(state); // Release lock before returning
-
         // Calculate delay
         let min_us = config.min_delay_us;
         let max_us = config.max_delay_us;
@@ -219,22 +207,17 @@ pub fn apply_component_delay(
     let mut should_delay = false;
 
     // Check relationships with held locks
-    let mut state = STRESS_STATE.lock();
+    let mut components = COMPONENTS.lock();
     for &held_lock in held_locks {
         // Record the acquisition pattern for future analysis
-        state.record_acquisition(held_lock, lock_id);
+        components.record_acquisition(held_lock, lock_id);
 
         // Check if this acquisition pattern should be delayed
-        if state.should_delay_component(held_lock, lock_id) {
-            should_delay = true;
-            break;
-        }
+        should_delay |= components.should_delay(held_lock, lock_id);
     }
+    drop(components); // Release lock before returning
 
     if should_delay {
-        state.track_preemption(lock_id);
-        drop(state); // Release lock before returning
-
         // Calculate delay
         let min_us = config.min_delay_us;
         let max_us = config.max_delay_us;
@@ -267,5 +250,67 @@ pub fn calculate_stress_delay(
         }
 
         StressMode::ComponentBased => apply_component_delay(thread_id, lock_id, held_locks, config),
+    }
+}
+
+#[cfg(all(test, feature = "stress-test"))]
+mod tests {
+    use super::*;
+    use crate::core::detector::GLOBAL_DETECTOR;
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    thread_local! {
+        /// Called by `ReleaseYield` just before it yields
+        pub(super) static ON_YIELD: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    }
+
+    #[test]
+    fn components_are_merged_and_removed() {
+        let mut tracker = ComponentTracker::default();
+        tracker.record_acquisition(1, 2);
+        tracker.record_acquisition(3, 4);
+        assert!(!tracker.should_delay(1, 4));
+
+        for _ in 0..1000 {
+            tracker.record_acquisition(2, 3);
+        }
+        assert!(tracker.should_delay(1, 4));
+        assert_eq!(tracker.components.len(), 4);
+
+        for lock in 1..=4 {
+            tracker.remove_lock(lock);
+        }
+        assert!(tracker.components.is_empty());
+    }
+
+    #[test]
+    fn locks_are_free_when_yielding_after_release() {
+        let mutex = Arc::new(crate::Mutex::new(()));
+        let rwlock = Arc::new(crate::RwLock::new(()));
+        let yields = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        set_yield_after_release(true);
+
+        let hook = {
+            let (mutex, rwlock, yields) = (mutex.clone(), rwlock.clone(), yields.clone());
+            move || {
+                assert!(
+                    GLOBAL_DETECTOR
+                        .try_lock_for(Duration::from_secs(1))
+                        .is_some()
+                );
+                assert!(mutex.is_free() && rwlock.is_free());
+                yields.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        ON_YIELD.set(Some(Box::new(hook)));
+
+        drop(mutex.lock());
+        drop(rwlock.write());
+        drop(rwlock.read());
+
+        ON_YIELD.set(None);
+        set_yield_after_release(false);
+        assert_eq!(yields.load(Ordering::Relaxed), 3);
     }
 }

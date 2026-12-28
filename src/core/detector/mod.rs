@@ -233,7 +233,7 @@ impl Detector {
 
 // Global detector instance and logging info for ffi
 lazy_static::lazy_static! {
-    static ref GLOBAL_DETECTOR: Mutex<Detector> = Mutex::new(Detector::new());
+    pub(crate) static ref GLOBAL_DETECTOR: Mutex<Detector> = Mutex::new(Detector::new());
 }
 
 /// Initialize the global detector with the provided configuration
@@ -259,6 +259,13 @@ pub fn init_detector(config: DetectorConfig) {
 
     #[cfg(feature = "stress-test")]
     {
+        crate::core::stress::set_yield_after_release(
+            config.stress_mode != StressMode::None
+                && config
+                    .stress_config
+                    .as_ref()
+                    .is_some_and(|stress| stress.preempt_after_release),
+        );
         detector.stress_mode = config.stress_mode;
         detector.stress_config = config.stress_config;
     }

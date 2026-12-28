@@ -8,6 +8,8 @@ use crate::core::detector::deadlock_handling;
 #[cfg(feature = "lock-order-graph")]
 use crate::core::graph::LockMode;
 use crate::core::logger;
+#[cfg(feature = "stress-test")]
+use crate::core::stress::{self, StressMode};
 use crate::core::types::DeadlockInfo;
 use crate::core::{Detector, Events, WaitIntent, WaitMode, get_current_thread_id};
 use crate::{LockId, ThreadId};
@@ -47,6 +49,11 @@ impl Detector {
 
         // Remove from lock waiters
         self.lock_waiters.remove(&lock_id);
+
+        #[cfg(feature = "stress-test")]
+        if self.stress_mode == StressMode::ComponentBased {
+            stress::remove_lock(lock_id);
+        }
         logger::log_lock_event(lock_id, None, Events::RwExit);
     }
 
@@ -166,9 +173,6 @@ impl Detector {
                 self.wait_for_graph.remove_edge(waiter, thread_id);
             }
         }
-
-        #[cfg(feature = "stress-test")]
-        self.stress_on_lock_release(thread_id, lock_id);
     }
 
     /// Register a write lock release by a thread
@@ -194,9 +198,6 @@ impl Detector {
                 self.wait_for_graph.remove_edge(waiter, thread_id);
             }
         }
-
-        #[cfg(feature = "stress-test")]
-        self.stress_on_lock_release(thread_id, lock_id);
     }
 
     /// Register a slow-path write lock acquisition attempt (Optimized)

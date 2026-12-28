@@ -28,6 +28,7 @@ use crate::core::locks::{
     contention::{ContentionState, load_owner, wait_for_owner},
 };
 
+use crate::core::stress::ReleaseYield;
 use crate::core::types::{LockId, ThreadId, get_current_thread_id};
 #[cfg(feature = "logging-and-visualization")]
 use crate::core::{Events, logger};
@@ -66,6 +67,8 @@ pub struct RwLockReadGuard<'a, T> {
     thread_id: ThreadId,
     lock_id: LockId,
     guard: ParkingLotReadGuard<'a, T>,
+    /// Yields after the release in stress testing, must be the last field
+    _release_yield: ReleaseYield,
 }
 
 /// Guard for an exclusive (write) lock, reports release when dropped
@@ -78,6 +81,8 @@ pub struct RwLockWriteGuard<'a, T> {
     /// Whether this lock acquisition was tracked by the global detector
     tracked_globally: bool,
     contention: &'a ContentionState,
+    /// Yields after the release in stress testing, must be the last field
+    _release_yield: ReleaseYield,
 }
 
 impl<T> RwLock<T> {
@@ -135,6 +140,7 @@ impl<T> RwLock<T> {
                 thread_id,
                 lock_id: self.id,
                 guard,
+                _release_yield: ReleaseYield,
             };
         }
 
@@ -169,6 +175,7 @@ impl<T> RwLock<T> {
             thread_id,
             lock_id: self.id,
             guard,
+            _release_yield: ReleaseYield,
         }
     }
 
@@ -246,6 +253,7 @@ impl<T> RwLock<T> {
                 owner_atomic: &self.writer_owner,
                 tracked_globally,
                 contention: &self.contention,
+                _release_yield: ReleaseYield,
             };
         }
 
@@ -275,6 +283,7 @@ impl<T> RwLock<T> {
                 owner_atomic: &self.writer_owner,
                 tracked_globally: true,
                 contention: &self.contention,
+                _release_yield: ReleaseYield,
             };
         }
 
@@ -294,6 +303,7 @@ impl<T> RwLock<T> {
             owner_atomic: &self.writer_owner,
             tracked_globally: true,
             contention: &self.contention,
+            _release_yield: ReleaseYield,
         }
     }
 
@@ -311,6 +321,7 @@ impl<T> RwLock<T> {
             thread_id,
             lock_id: self.id,
             guard: g,
+            _release_yield: ReleaseYield,
         })
     }
 
@@ -353,10 +364,17 @@ impl<T> RwLock<T> {
                 owner_atomic: &self.writer_owner,
                 tracked_globally,
                 contention: &self.contention,
+                _release_yield: ReleaseYield,
             })
         } else {
             None
         }
+    }
+
+    /// Check the physical lock without changing the detector state
+    #[cfg(all(test, feature = "stress-test"))]
+    pub(crate) fn is_free(&self) -> bool {
+        self.inner.try_write().is_some()
     }
 
     /// Consumes this RwLock, returning the underlying data

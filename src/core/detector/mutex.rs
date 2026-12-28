@@ -8,6 +8,8 @@ use crate::core::detector::deadlock_handling;
 #[cfg(feature = "lock-order-graph")]
 use crate::core::graph::LockMode;
 use crate::core::logger;
+#[cfg(feature = "stress-test")]
+use crate::core::stress::{self, StressMode};
 use crate::core::types::DeadlockInfo;
 use crate::core::{Detector, Events, WaitIntent, WaitMode, get_current_thread_id};
 use crate::{LockId, ThreadId};
@@ -57,6 +59,11 @@ impl Detector {
 
         // Remove from lock waiters
         self.lock_waiters.remove(&lock_id);
+
+        #[cfg(feature = "stress-test")]
+        if self.stress_mode == StressMode::ComponentBased {
+            stress::remove_lock(lock_id);
+        }
     }
 
     /// Register a slow-path mutex acquisition attempt (Optimized)
@@ -167,10 +174,6 @@ impl Detector {
 
         self.unlink_condvar_waiters(lock_id);
         self.refresh_waiters_for_lock(lock_id);
-
-        // Apply post-release stress testing if enabled
-        #[cfg(feature = "stress-test")]
-        self.stress_on_lock_release(thread_id, lock_id);
     }
 }
 

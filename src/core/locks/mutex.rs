@@ -4,6 +4,7 @@ use crate::core::locks::{
     contention::{ContentionState, SlowWaiter, load_owner, wait_for_owner},
 };
 
+use crate::core::stress::ReleaseYield;
 use crate::core::types::{LockId, ThreadId, get_current_thread_id};
 #[cfg(feature = "logging-and-visualization")]
 use crate::core::{Events, logger};
@@ -74,6 +75,8 @@ pub struct MutexGuard<'a, T> {
     state: &'a MutexState,
     /// Whether this lock acquisition was tracked by the global detector
     tracked_globally: bool,
+    /// Yields after the release in stress testing, must be the last field
+    _release_yield: ReleaseYield,
 }
 
 impl<T> Mutex<T> {
@@ -180,6 +183,7 @@ impl<T> Mutex<T> {
                 guard,
                 state: &self.state,
                 tracked_globally,
+                _release_yield: ReleaseYield,
             };
         }
 
@@ -209,6 +213,7 @@ impl<T> Mutex<T> {
                 guard,
                 state: &self.state,
                 tracked_globally: true,
+                _release_yield: ReleaseYield,
             };
         }
 
@@ -227,6 +232,7 @@ impl<T> Mutex<T> {
             guard,
             state: &self.state,
             tracked_globally: true,
+            _release_yield: ReleaseYield,
         }
     }
 
@@ -284,10 +290,17 @@ impl<T> Mutex<T> {
                 guard,
                 state: &self.state,
                 tracked_globally,
+                _release_yield: ReleaseYield,
             })
         } else {
             None
         }
+    }
+
+    /// Check the physical lock without changing the detector state
+    #[cfg(all(test, feature = "stress-test"))]
+    pub(crate) fn is_free(&self) -> bool {
+        self.inner.try_lock().is_some()
     }
 
     /// Consumes this mutex, returning the underlying data

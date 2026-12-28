@@ -25,17 +25,4 @@ impl crate::core::Detector {
             None
         }
     }
-
-    pub fn stress_on_lock_release(
-        &self,
-        _thread_id: crate::core::ThreadId,
-        _lock_id: crate::core::LockId,
-    ) {
-        if self.stress_mode != crate::core::stress::StressMode::None
-            && let Some(config) = &self.stress_config
-            && config.preempt_after_release
-        {
-            std::thread::yield_now();
-        }
-    }
 }
