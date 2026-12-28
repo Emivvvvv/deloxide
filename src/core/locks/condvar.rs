@@ -362,6 +362,8 @@ mod tests {
         let mutex = crate::Mutex::new(());
         let condvar = Condvar::new();
         let mut guard = mutex.lock();
+        // Fast path is disabled in stress testing
+        #[cfg(not(feature = "stress-test"))]
         assert!(!guard.is_tracked_globally());
 
         assert!(condvar.wait_timeout(&mut guard, Duration::ZERO));
