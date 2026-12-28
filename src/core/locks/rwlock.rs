@@ -41,8 +41,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// First and longest interval between the checks of a blocked reader
+///
+/// The longest one is only for a lock that stays with the same owner.
 const FIRST_READ_RECHECK: Duration = Duration::from_millis(10);
 const MAX_READ_RECHECK: Duration = Duration::from_secs(1);
+/// How much longer we wait after each check that sees another writer
+const READ_RECHECK_GROWTH: u32 = 4;
 
 /// A wrapper around a reader-writer lock that tracks operations for deadlock detection
 ///
@@ -248,20 +252,30 @@ impl<T> RwLock<T> {
     /// Block until the read lock is acquired
     ///
     /// A waiting writer can block us without being the owner and nobody tells us
-    /// when that happens. So we check it ourselves, less often as we wait longer.
-    /// We stop checking after a deadlock is reported.
+    /// when that happens. So we check it ourselves until a deadlock is reported.
+    ///
+    /// Each check moves us to the end of the lock's queue. If the writers keep
+    /// changing, we wait longer before the next one, otherwise our turn never comes.
     fn block_on_read(
         &self,
         thread_id: ThreadId,
         mut is_deadlocked: bool,
     ) -> ParkingLotReadGuard<'_, T> {
         let mut interval = FIRST_READ_RECHECK;
+        let mut last_writer = load_owner(&self.writer_owner);
         while !is_deadlocked {
             if let Some(guard) = self.inner.try_read_for(interval) {
                 return guard;
             }
             is_deadlocked = self.recheck_read(thread_id);
-            interval = (interval * 2).min(MAX_READ_RECHECK);
+
+            let writer = load_owner(&self.writer_owner);
+            if writer != last_writer {
+                interval *= READ_RECHECK_GROWTH;
+                last_writer = writer;
+            } else if interval < MAX_READ_RECHECK {
+                interval = (interval * 2).min(MAX_READ_RECHECK);
+            }
         }
         self.inner.read()
     }
