@@ -98,6 +98,9 @@ impl Detector {
 
         self.clear_wait_intent(thread_id);
 
+        // Writers waiting for this lock now also wait for us
+        self.refresh_waiters_for_lock(lock_id);
+
         // Log acquisition
         logger::log_interaction_event(thread_id, lock_id, Events::RwReadAcquired);
     }
@@ -393,6 +396,22 @@ mod tests {
         let mut cycle = info.thread_cycle;
         cycle.sort_unstable();
         assert_eq!(cycle, vec![1, 2]);
+    }
+
+    #[test]
+    fn blocking_read_refreshes_waiting_writer() {
+        let mut detector = Detector::new();
+        detector.complete_acquire(2, 20);
+
+        // Writer waits for the old writer, then the reader gets the lock first
+        detector.complete_write(3, 10);
+        assert!(detector.acquire_write_slow(2, 10, None).is_none());
+        detector.release_write(3, 10);
+        detector.complete_read(1, 10);
+        assert_eq!(detector.wait_for_graph.outgoing(2), vec![1]);
+
+        // Reader now wants the mutex held by the writer
+        assert!(detector.acquire_slow(1, 20, None).is_some());
     }
 
     #[test]
