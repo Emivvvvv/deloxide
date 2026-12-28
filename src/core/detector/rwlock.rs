@@ -77,49 +77,37 @@ impl Detector {
             .map(|cycle| self.extract_lock_order_violation_info(thread_id, lock_id, cycle))
     }
 
-    pub(crate) fn try_read_nonblocking<T, F>(
-        &mut self,
-        thread_id: ThreadId,
-        lock_id: LockId,
-        try_acquire_fn: F,
-    ) -> Option<T>
-    where
-        F: FnOnce() -> Option<T>,
-    {
-        logger::log_interaction_event(thread_id, lock_id, Events::RwReadAttempt);
-        let acquired = try_acquire_fn();
-        if acquired.is_some() {
-            self.rwlock_readers
-                .entry(lock_id)
-                .or_default()
-                .entry(thread_id)
-                .and_modify(|count| *count += 1)
-                .or_insert(1);
-            #[cfg(feature = "lock-order-graph")]
-            self.thread_holds
-                .entry(thread_id)
-                .or_default()
-                .insert(lock_id);
-            logger::log_interaction_event(thread_id, lock_id, Events::RwReadAcquired);
-            if self.lock_waiters.contains_key(&lock_id) {
-                self.refresh_waiters_for_lock(lock_id);
-            }
+    /// Copy the current readers of a lock from its wrapper
+    ///
+    /// Reads that nobody waits for are only known by the wrapper. So this must be
+    /// called before using the readers of a lock.
+    ///
+    /// # Arguments
+    /// * `lock_id` - ID of the RwLock
+    /// * `readers` - Thread of each read guard
+    pub(crate) fn sync_readers(&mut self, lock_id: LockId, readers: &[ThreadId]) {
+        if readers.is_empty() {
+            self.rwlock_readers.remove(&lock_id);
+            // The waiting writer gets the lock now
+            self.rwlock_blocked_by_queue.remove(&lock_id);
+            return;
         }
-        acquired
+
+        let counts = self.rwlock_readers.entry(lock_id).or_default();
+        counts.clear();
+        for &reader in readers {
+            *counts.entry(reader).or_insert(0) += 1;
+        }
     }
 
-    /// Update detector state after blocking read lock acquisition
+    /// Update detector state after read lock acquisition
     ///
     /// # Arguments
     /// * `thread_id` - ID of the thread that acquired the read lock
     /// * `lock_id` - ID of the RwLock
-    pub fn complete_read(&mut self, thread_id: ThreadId, lock_id: LockId) {
-        self.rwlock_readers
-            .entry(lock_id)
-            .or_default()
-            .entry(thread_id)
-            .and_modify(|count| *count += 1)
-            .or_insert(1);
+    /// * `readers` - Current readers of the lock
+    pub fn complete_read(&mut self, thread_id: ThreadId, lock_id: LockId, readers: &[ThreadId]) {
+        self.sync_readers(lock_id, readers);
         #[cfg(feature = "lock-order-graph")]
         self.thread_holds
             .entry(thread_id)
@@ -140,23 +128,11 @@ impl Detector {
     /// # Arguments
     /// * `thread_id` - ID of the thread releasing the read lock
     /// * `lock_id` - ID of the RwLock being released
-    pub fn release_read(&mut self, thread_id: ThreadId, lock_id: LockId) {
+    /// * `readers` - Remaining readers of the lock
+    pub fn release_read(&mut self, thread_id: ThreadId, lock_id: LockId, readers: &[ThreadId]) {
         logger::log_interaction_event(thread_id, lock_id, Events::RwReadReleased);
-        let mut still_holds_read = false;
-        if let Some(readers) = self.rwlock_readers.get_mut(&lock_id) {
-            if let Some(count) = readers.get_mut(&thread_id) {
-                *count -= 1;
-                if *count == 0 {
-                    readers.remove(&thread_id);
-                }
-            }
-            still_holds_read = readers.contains_key(&thread_id);
-            if readers.is_empty() {
-                self.rwlock_readers.remove(&lock_id);
-                // The waiting writer gets the lock now
-                self.rwlock_blocked_by_queue.remove(&lock_id);
-            }
-        }
+        self.sync_readers(lock_id, readers);
+        let still_holds_read = readers.contains(&thread_id);
 
         #[cfg(feature = "lock-order-graph")]
         if !still_holds_read && let Some(holds) = self.thread_holds.get_mut(&thread_id) {
@@ -286,9 +262,14 @@ pub fn destroy_rwlock(lock_id: LockId) {
 }
 
 /// Register an RwLock read release with the global detector
-pub fn release_read(thread_id: ThreadId, lock_id: LockId) {
+///
+/// # Arguments
+/// * `thread_id` - ID of the thread releasing the read lock
+/// * `lock_id` - ID of the RwLock being released
+/// * `readers` - Function that returns the remaining readers of the lock
+pub fn release_read(thread_id: ThreadId, lock_id: LockId, readers: impl FnOnce() -> Vec<ThreadId>) {
     let mut detector = GLOBAL_DETECTOR.lock();
-    detector.release_read(thread_id, lock_id);
+    detector.release_read(thread_id, lock_id, &readers());
 }
 
 /// Register a RwLock write release with the global detector
@@ -297,50 +278,41 @@ pub fn release_write(thread_id: ThreadId, lock_id: LockId) {
     detector.release_write(thread_id, lock_id);
 }
 
-pub fn try_read<T, F>(thread_id: ThreadId, lock_id: LockId, try_acquire_fn: F) -> Option<T>
-where
-    F: FnOnce() -> Option<T>,
-{
-    let mut detector = GLOBAL_DETECTOR.lock();
-    detector.try_read_nonblocking(thread_id, lock_id, try_acquire_fn)
-}
-
-/// Try to acquire a read lock for an operation that is going to block if it fails
+/// Check lock order for a read that can block
 ///
 /// # Arguments
 /// * `thread_id` - ID of the thread attempting to acquire the read lock
 /// * `lock_id` - ID of the RwLock
-/// * `try_acquire_fn` - Function that tries to acquire the physical lock
-pub fn acquire_read_fast<T, F>(thread_id: ThreadId, lock_id: LockId, try_acquire_fn: F) -> Option<T>
-where
-    F: FnOnce() -> Option<T>,
-{
-    let mut detector = GLOBAL_DETECTOR.lock();
+#[cfg(feature = "lock-order-graph")]
+pub fn check_read_order(thread_id: ThreadId, lock_id: LockId) {
+    let deadlock_info = {
+        let mut detector = GLOBAL_DETECTOR.lock();
+        detector.check_read_order(thread_id, lock_id)
+    };
 
-    #[cfg(feature = "lock-order-graph")]
-    if let Some(info) = detector.check_read_order(thread_id, lock_id) {
-        // Never dispatch while holding the detector lock
-        parking_lot::MutexGuard::unlocked(&mut detector, || {
-            deadlock_handling::process_deadlock(info)
-        });
+    if let Some(info) = deadlock_info {
+        deadlock_handling::process_deadlock(info);
     }
-
-    detector.try_read_nonblocking(thread_id, lock_id, try_acquire_fn)
 }
 
-pub fn acquire_read_slow_with_recheck<T, F, H>(
+pub fn acquire_read_slow_with_recheck<T, F, R, H>(
     thread_id: ThreadId,
     lock_id: LockId,
     try_acquire: F,
+    readers: R,
     writer_hint: H,
 ) -> (Option<T>, Option<DeadlockInfo>)
 where
     F: FnOnce() -> Option<T>,
+    R: Fn() -> Vec<ThreadId>,
     H: FnOnce() -> Option<ThreadId>,
 {
     let mut detector = GLOBAL_DETECTOR.lock();
+    // These readers can't release the lock before we release the detector. So look
+    // at them first to be sure that they still hold it if we can't acquire it.
+    detector.sync_readers(lock_id, &readers());
     if let Some(acquired) = try_acquire() {
-        detector.complete_read(thread_id, lock_id);
+        detector.complete_read(thread_id, lock_id, &readers());
         return (Some(acquired), None);
     }
 
@@ -353,24 +325,65 @@ where
     (None, info)
 }
 
-/// Complete read lock acquisition after blocking
+/// Update the detector about what blocks a waiting reader
+///
+/// # Arguments
+/// * `thread_id` - ID of the blocked thread
+/// * `lock_id` - ID of the RwLock
+/// * `still_blocked` - Function that checks if the lock still can't be read
+/// * `readers` - Function that returns the current readers of the lock
+/// * `writer_hint` - Function that returns the visible writer of the lock
+///
+/// # Returns
+/// true if a deadlock is reported
+pub fn recheck_read(
+    thread_id: ThreadId,
+    lock_id: LockId,
+    still_blocked: impl FnOnce() -> bool,
+    readers: impl FnOnce() -> Vec<ThreadId>,
+    writer_hint: impl FnOnce() -> Option<ThreadId>,
+) -> bool {
+    let deadlock_info = {
+        let mut detector = GLOBAL_DETECTOR.lock();
+        detector.sync_readers(lock_id, &readers());
+        if still_blocked() {
+            detector.mark_blocked_by_queue(lock_id);
+        }
+        detector.recheck_wait(thread_id, writer_hint())
+    };
+
+    let is_deadlocked = deadlock_info.is_some();
+    if let Some(info) = deadlock_info {
+        deadlock_handling::process_deadlock(info);
+    }
+    is_deadlocked
+}
+
+/// Complete read lock acquisition
 ///
 /// # Arguments
 /// * `thread_id` - ID of the thread that acquired the read lock
 /// * `lock_id` - ID of the RwLock
-pub fn complete_read(thread_id: ThreadId, lock_id: LockId) {
+/// * `readers` - Function that returns the current readers of the lock
+pub fn complete_read(
+    thread_id: ThreadId,
+    lock_id: LockId,
+    readers: impl FnOnce() -> Vec<ThreadId>,
+) {
     let mut detector = GLOBAL_DETECTOR.lock();
-    detector.complete_read(thread_id, lock_id);
+    detector.complete_read(thread_id, lock_id, &readers());
 }
 
-pub fn acquire_write_slow_with_recheck<T, F, H>(
+pub fn acquire_write_slow_with_recheck<T, F, R, H>(
     thread_id: ThreadId,
     lock_id: LockId,
     try_acquire: F,
+    readers: R,
     writer_hint: H,
 ) -> (Option<T>, Vec<DeadlockInfo>)
 where
     F: FnOnce() -> Option<T>,
+    R: FnOnce() -> Vec<ThreadId>,
     H: FnOnce() -> Option<ThreadId>,
 {
     #[cfg(feature = "stress-test")]
@@ -391,6 +404,7 @@ where
         return (Some(acquired), info.into_iter().collect());
     }
 
+    detector.sync_readers(lock_id, &readers());
     let mut deadlocks = Vec::new();
 
     // A lock order violation must not hide an active deadlock, report both
@@ -482,7 +496,7 @@ mod tests {
         detector.complete_write(3, 10);
         assert!(detector.acquire_write_slow(2, 10, None).is_none());
         detector.release_write(3, 10);
-        detector.complete_read(1, 10);
+        detector.complete_read(1, 10, &[1]);
         assert_eq!(detector.wait_for_graph.outgoing(2), vec![1]);
 
         // Reader now wants the mutex held by the writer
@@ -490,27 +504,14 @@ mod tests {
     }
 
     #[test]
-    fn failed_nonblocking_read_leaves_no_wait_state() {
-        let mut detector = Detector::new();
-        detector.rwlock_writer.insert(10, 2);
-
-        let result = detector.try_read_nonblocking(1, 10, || None::<()>);
-
-        assert!(result.is_none());
-        assert!(!detector.thread_waits_for.contains_key(&1));
-        assert!(!detector.lock_waiters.contains_key(&10));
-        assert!(!detector.wait_for_graph.edges.contains_key(&1));
-    }
-
-    #[test]
     fn recursive_read_release_preserves_remaining_hold() {
         let mut detector = Detector::new();
         detector.rwlock_readers.entry(10).or_default().insert(1, 2);
 
-        detector.release_read(1, 10);
+        detector.release_read(1, 10, &[1]);
         assert_eq!(detector.rwlock_readers[&10][&1], 1);
 
-        detector.release_read(1, 10);
+        detector.release_read(1, 10, &[]);
         assert!(!detector.rwlock_readers.contains_key(&10));
     }
 
@@ -518,18 +519,18 @@ mod tests {
     #[cfg(feature = "lock-order-graph")]
     fn recursive_read_release_preserves_lock_order_hold_until_last_guard() {
         let mut detector = Detector::new();
-        detector.complete_read(1, 10);
-        detector.complete_read(1, 10);
+        detector.complete_read(1, 10, &[1]);
+        detector.complete_read(1, 10, &[1, 1]);
         detector.register_wait(2, WaitIntent::new(10, WaitMode::RwWrite));
         assert_eq!(detector.wait_for_graph.outgoing(2), vec![1]);
 
-        detector.release_read(1, 10);
+        detector.release_read(1, 10, &[1]);
 
         assert_eq!(detector.rwlock_readers[&10][&1], 1);
         assert!(detector.thread_holds[&1].contains(&10));
         assert_eq!(detector.wait_for_graph.outgoing(2), vec![1]);
 
-        detector.release_read(1, 10);
+        detector.release_read(1, 10, &[]);
 
         assert!(!detector.rwlock_readers.contains_key(&10));
         assert!(!detector.thread_holds.contains_key(&1));

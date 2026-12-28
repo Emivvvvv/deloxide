@@ -25,7 +25,7 @@
 use crate::core::detector;
 use crate::core::locks::{
     NEXT_LOCK_ID,
-    contention::{ContentionState, load_owner, wait_for_owner},
+    contention::{ActiveReaders, ContentionState, load_owner, wait_for_owner},
 };
 
 use crate::core::stress::ReleaseYield;
@@ -58,6 +58,8 @@ pub struct RwLock<T> {
     creator_thread_id: ThreadId,
     /// Tracks the thread ID of a WRITER using AtomicUsize. 0 if no writer.
     writer_owner: AtomicUsize,
+    /// Threads that hold a read guard of this lock
+    readers: ActiveReaders,
     /// Number of blocking slow-path operations that may depend on this lock.
     contention: ContentionState,
 }
@@ -67,6 +69,13 @@ pub struct RwLockReadGuard<'a, T> {
     thread_id: ThreadId,
     lock_id: LockId,
     guard: ParkingLotReadGuard<'a, T>,
+    /// Readers of the lock, we remove ourselves on drop
+    readers: &'a ActiveReaders,
+    /// Our slot in the readers
+    reader_slot: usize,
+    /// Whether this lock acquisition was tracked by the global detector
+    tracked_globally: bool,
+    contention: &'a ContentionState,
     /// Yields after the release in stress testing, must be the last field
     _release_yield: ReleaseYield,
 }
@@ -109,6 +118,7 @@ impl<T> RwLock<T> {
             inner: ParkingLotRwLock::new(value),
             creator_thread_id,
             writer_owner: AtomicUsize::new(0),
+            readers: ActiveReaders::default(),
             contention: ContentionState::new(),
         }
     }
@@ -133,15 +143,11 @@ impl<T> RwLock<T> {
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
         let thread_id = get_current_thread_id();
 
-        if let Some(guard) =
-            detector::rwlock::acquire_read_fast(thread_id, self.id, || self.inner.try_read())
-        {
-            return RwLockReadGuard {
-                thread_id,
-                lock_id: self.id,
-                guard,
-                _release_yield: ReleaseYield,
-            };
+        #[cfg(feature = "lock-order-graph")]
+        detector::rwlock::check_read_order(thread_id, self.id);
+
+        if let Some(guard) = self.try_acquire_read(thread_id) {
+            return guard;
         }
 
         let slow_waiter = self.contention.register();
@@ -149,7 +155,11 @@ impl<T> RwLock<T> {
         let (rechecked_guard, deadlock_info) = detector::rwlock::acquire_read_slow_with_recheck(
             thread_id,
             self.id,
-            || self.inner.try_read(),
+            || {
+                let guard = self.inner.try_read()?;
+                Some((guard, self.readers.add(thread_id)))
+            },
+            || self.readers.to_vec(),
             || {
                 owner_hint = load_owner(&self.writer_owner);
                 owner_hint
@@ -159,22 +169,63 @@ impl<T> RwLock<T> {
         if let Some(info) = deadlock_info {
             detector::deadlock_handling::process_deadlock(info);
         }
-        let guard = if let Some(guard) = rechecked_guard {
-            guard
+        let (guard, reader_slot) = if let Some(acquired) = rechecked_guard {
+            acquired
         } else {
             if owner_hint.is_none() && wait_for_owner(&self.writer_owner) {
                 is_deadlocked |= self.recheck_read(thread_id);
             }
             let guard = self.block_on_read(thread_id, is_deadlocked);
-            detector::rwlock::complete_read(thread_id, self.id);
-            guard
+            let reader_slot = self.readers.add(thread_id);
+            detector::rwlock::complete_read(thread_id, self.id, || self.readers.to_vec());
+            (guard, reader_slot)
         };
         drop(slow_waiter);
 
+        self.read_guard(thread_id, guard, reader_slot, true)
+    }
+
+    /// Try to take the read lock and add us to its readers
+    ///
+    /// The detector is only used when somebody waits for this lock.
+    fn try_acquire_read(&self, thread_id: ThreadId) -> Option<RwLockReadGuard<'_, T>> {
+        #[cfg(feature = "logging-and-visualization")]
+        if logger::LOGGING_ENABLED.load(Ordering::Relaxed) {
+            logger::log_interaction_event(thread_id, self.id, Events::RwReadAttempt);
+        }
+
+        let guard = self.inner.try_read()?;
+        let reader_slot = self.readers.add(thread_id);
+        let tracked_globally = cfg!(feature = "lock-order-graph") || self.contention.has_waiters();
+
+        if tracked_globally {
+            detector::rwlock::complete_read(thread_id, self.id, || self.readers.to_vec());
+        } else {
+            #[cfg(feature = "logging-and-visualization")]
+            if logger::LOGGING_ENABLED.load(Ordering::Relaxed) {
+                logger::log_interaction_event(thread_id, self.id, Events::RwReadAcquired);
+            }
+        }
+
+        Some(self.read_guard(thread_id, guard, reader_slot, tracked_globally))
+    }
+
+    /// Create the guard of an acquired read lock
+    fn read_guard<'a>(
+        &'a self,
+        thread_id: ThreadId,
+        guard: ParkingLotReadGuard<'a, T>,
+        reader_slot: usize,
+        tracked_globally: bool,
+    ) -> RwLockReadGuard<'a, T> {
         RwLockReadGuard {
             thread_id,
             lock_id: self.id,
             guard,
+            readers: &self.readers,
+            reader_slot,
+            tracked_globally,
+            contention: &self.contention,
             _release_yield: ReleaseYield,
         }
     }
@@ -202,10 +253,12 @@ impl<T> RwLock<T> {
 
     /// Update the detector about what blocks our read
     fn recheck_read(&self, thread_id: ThreadId) -> bool {
-        detector::recheck_wait(
+        detector::rwlock::recheck_read(
             thread_id,
-            || load_owner(&self.writer_owner),
+            self.id,
             || self.inner.try_read().is_none(),
+            || self.readers.to_vec(),
+            || load_owner(&self.writer_owner),
         )
     }
 
@@ -263,6 +316,7 @@ impl<T> RwLock<T> {
             thread_id,
             self.id,
             || self.inner.try_write(),
+            || self.readers.to_vec(),
             || {
                 owner_hint = load_owner(&self.writer_owner);
                 owner_hint
@@ -288,7 +342,7 @@ impl<T> RwLock<T> {
         }
 
         if owner_hint.is_none() && wait_for_owner(&self.writer_owner) {
-            detector::recheck_wait(thread_id, || load_owner(&self.writer_owner), || true);
+            detector::recheck_wait(thread_id, || load_owner(&self.writer_owner));
         }
 
         let guard = self.inner.write();
@@ -308,21 +362,8 @@ impl<T> RwLock<T> {
     }
 
     /// Try to acquire a shared (read) lock, tracking the attempt
-    ///
-    /// Uses atomic detection to ensure deadlock detection and acquisition
-    /// happen together.
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
-        let thread_id = get_current_thread_id();
-
-        // Use atomic detection and try-acquire
-        let guard = detector::rwlock::try_read(thread_id, self.id, || self.inner.try_read());
-
-        guard.map(|g| RwLockReadGuard {
-            thread_id,
-            lock_id: self.id,
-            guard: g,
-            _release_yield: ReleaseYield,
-        })
+        self.try_acquire_read(get_current_thread_id())
     }
 
     /// Try to acquire an exclusive (write) lock, tracking the attempt
@@ -400,6 +441,7 @@ impl<T> RwLock<T> {
         let rwlock = std::mem::ManuallyDrop::new(self);
 
         // Safety: We're taking ownership and preventing double-drop
+        drop(unsafe { std::ptr::read(&rwlock.readers) });
         unsafe { std::ptr::read(&rwlock.inner) }.into_inner()
     }
 
@@ -438,7 +480,18 @@ impl<'a, T> Deref for RwLockReadGuard<'a, T> {
 }
 impl<'a, T> Drop for RwLockReadGuard<'a, T> {
     fn drop(&mut self) {
-        detector::rwlock::release_read(self.thread_id, self.lock_id);
+        // 1. Remove us from the readers
+        self.readers.remove(self.thread_id, self.reader_slot);
+
+        // 2. Report release (detector and/or logger)
+        if self.tracked_globally || self.contention.has_waiters() {
+            detector::rwlock::release_read(self.thread_id, self.lock_id, || self.readers.to_vec());
+        } else {
+            #[cfg(feature = "logging-and-visualization")]
+            if logger::LOGGING_ENABLED.load(Ordering::Relaxed) {
+                logger::log_interaction_event(self.thread_id, self.lock_id, Events::RwReadReleased);
+            }
+        }
     }
 }
 

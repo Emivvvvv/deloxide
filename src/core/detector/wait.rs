@@ -148,7 +148,6 @@ impl Detector {
     /// # Arguments
     /// * `thread_id` - ID of the blocked thread
     /// * `owner` - Current owner of the lock (if visible)
-    /// * `still_blocked` - Whether the lock still can't be acquired
     ///
     /// # Returns
     /// Deadlock information if one of the new dependencies completes a cycle
@@ -156,7 +155,6 @@ impl Detector {
         &mut self,
         thread_id: ThreadId,
         owner: Option<ThreadId>,
-        still_blocked: bool,
     ) -> Option<crate::DeadlockInfo> {
         let intent = self.thread_waits_for.get(&thread_id).copied()?;
         if let Some(owner) = owner {
@@ -165,9 +163,6 @@ impl Detector {
                 WaitMode::RwRead | WaitMode::RwWrite => &mut self.rwlock_writer,
             };
             owners.insert(intent.lock_id, owner);
-        }
-        if intent.mode == WaitMode::RwRead && still_blocked {
-            self.mark_blocked_by_queue(intent.lock_id);
         }
 
         let known = self.wait_for_graph.outgoing(thread_id);
@@ -302,25 +297,15 @@ impl Detector {
 /// # Arguments
 /// * `thread_id` - ID of the blocked thread
 /// * `owner_hint` - Function that returns the visible owner of the lock
-/// * `still_blocked` - Function that checks if the lock still can't be acquired
-///
-/// # Returns
-/// true if a deadlock is reported
-pub(crate) fn recheck_wait(
-    thread_id: ThreadId,
-    owner_hint: impl FnOnce() -> Option<ThreadId>,
-    still_blocked: impl FnOnce() -> bool,
-) -> bool {
+pub(crate) fn recheck_wait(thread_id: ThreadId, owner_hint: impl FnOnce() -> Option<ThreadId>) {
     let deadlock_info = {
         let mut detector = GLOBAL_DETECTOR.lock();
-        detector.recheck_wait(thread_id, owner_hint(), still_blocked())
+        detector.recheck_wait(thread_id, owner_hint())
     };
 
-    let is_deadlocked = deadlock_info.is_some();
     if let Some(info) = deadlock_info {
         deadlock_handling::process_deadlock(info);
     }
-    is_deadlocked
 }
 
 #[cfg(test)]
@@ -365,14 +350,14 @@ mod tests {
     #[test]
     fn read_wait_resolves_waiting_writer_only_while_readers_hold_the_lock() {
         let mut detector = Detector::new();
-        detector.complete_read(1, 10);
+        detector.complete_read(1, 10, &[1]);
         detector.register_wait(2, WaitIntent::new(10, WaitMode::RwWrite));
         detector.rwlock_blocked_by_queue.insert(10);
 
         let intent = WaitIntent::new(10, WaitMode::RwRead);
         assert_eq!(detector.incompatible_owners(3, intent), vec![2]);
 
-        detector.release_read(1, 10);
+        detector.release_read(1, 10, &[]);
         assert!(detector.incompatible_owners(3, intent).is_empty());
     }
 
@@ -384,10 +369,10 @@ mod tests {
 
         // Owner of the first lock was not visible yet
         detector.register_wait(1, WaitIntent::new(10, WaitMode::Mutex));
-        assert!(detector.recheck_wait(1, None, true).is_none());
-        assert!(detector.recheck_wait(1, Some(2), true).is_some());
+        assert!(detector.recheck_wait(1, None).is_none());
+        assert!(detector.recheck_wait(1, Some(2)).is_some());
         // Other side of the deadlock has nothing new to report
-        assert!(detector.recheck_wait(2, Some(1), true).is_none());
+        assert!(detector.recheck_wait(2, Some(1)).is_none());
     }
 
     #[test]

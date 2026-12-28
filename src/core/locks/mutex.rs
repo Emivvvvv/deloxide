@@ -218,7 +218,7 @@ impl<T> Mutex<T> {
         }
 
         if owner_hint.is_none() && wait_for_owner(&self.state.owner) {
-            detector::recheck_wait(thread_id, || load_owner(&self.state.owner), || true);
+            detector::recheck_wait(thread_id, || load_owner(&self.state.owner));
         }
 
         let guard = self.inner.lock();

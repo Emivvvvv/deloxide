@@ -1,4 +1,5 @@
 use crate::ThreadId;
+use parking_lot::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How many times a waiter looks for the owner before it blocks
@@ -31,6 +32,69 @@ impl ContentionState {
     #[cfg(test)]
     pub(crate) fn waiter_count(&self) -> usize {
         self.slow_waiters.load(Ordering::Acquire)
+    }
+}
+
+/// How many readers of a lock can be tracked without a mutex
+const READER_SLOTS: usize = 8;
+
+/// Threads that currently read a lock
+///
+/// Every RwLock keeps its own readers so that reads of different locks don't wait
+/// for each other. The detector takes a copy when somebody has to wait.
+///
+/// A waiter registers its contention first and then looks here, readers do the
+/// opposite. Both sides use read-modify-write operations on the same slot, so at
+/// least one of them always sees the other.
+#[derive(Default)]
+pub(crate) struct ActiveReaders {
+    /// Thread ID of a read guard in each slot (0 if empty)
+    slots: [AtomicUsize; READER_SLOTS],
+    /// Used only if all slots are full
+    overflow: Mutex<Vec<ThreadId>>,
+}
+
+impl ActiveReaders {
+    /// Add a read guard of a thread
+    ///
+    /// # Returns
+    /// Slot of the guard, must be given back to `remove`
+    pub(crate) fn add(&self, thread_id: ThreadId) -> usize {
+        // Threads start from different slots to not disturb each other
+        for offset in 0..READER_SLOTS {
+            let slot = (thread_id + offset) % READER_SLOTS;
+            if self.slots[slot]
+                .compare_exchange(0, thread_id, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                return slot;
+            }
+        }
+        self.overflow.lock().push(thread_id);
+        READER_SLOTS
+    }
+
+    /// Remove a read guard of a thread
+    pub(crate) fn remove(&self, thread_id: ThreadId, slot: usize) {
+        if slot < READER_SLOTS {
+            self.slots[slot].swap(0, Ordering::AcqRel);
+            return;
+        }
+
+        let mut overflow = self.overflow.lock();
+        if let Some(index) = overflow.iter().position(|&reader| reader == thread_id) {
+            overflow.swap_remove(index);
+        }
+    }
+
+    /// Get the thread of each read guard
+    pub(crate) fn to_vec(&self) -> Vec<ThreadId> {
+        self.slots
+            .iter()
+            .map(|slot| slot.fetch_add(0, Ordering::AcqRel))
+            .filter(|&thread_id| thread_id != 0)
+            .chain(self.overflow.lock().iter().copied())
+            .collect()
     }
 }
 
@@ -86,5 +150,34 @@ mod tests {
         }
 
         assert!(!state.has_waiters());
+    }
+
+    #[test]
+    fn readers_are_listed_until_their_last_guard() {
+        let readers = ActiveReaders::default();
+        let first = readers.add(1);
+        let second = readers.add(1);
+
+        readers.remove(1, first);
+        assert_eq!(readers.to_vec(), vec![1]);
+
+        readers.remove(1, second);
+        assert!(readers.to_vec().is_empty());
+    }
+
+    #[test]
+    fn readers_are_tracked_after_slots_are_full() {
+        let readers = ActiveReaders::default();
+        let threads: Vec<_> = (1..=READER_SLOTS + 2).collect();
+        let guards: Vec<_> = threads.iter().map(|&id| (id, readers.add(id))).collect();
+
+        let mut listed = readers.to_vec();
+        listed.sort_unstable();
+        assert_eq!(listed, threads);
+
+        for (thread_id, slot) in guards {
+            readers.remove(thread_id, slot);
+        }
+        assert!(readers.to_vec().is_empty());
     }
 }
