@@ -26,8 +26,8 @@ explains what the detector does with it.
 
 A Mutex lock or an RwLock write first tries to take the lock without the detector:
 
-1. Try the `parking_lot` lock. If it is not free, try a few more times for a very short
-   time.
+1. Try the `parking_lot` lock. If it is not free and
+   [the spin](../rust/features.md#spinning-before-a-wait) is on, try a few more times.
 2. If it worked, store our thread ID in the lock as the owner.
 3. Look at the number of slow waiters. If it is zero, we are done. No global mutex, no
    allocation, no graph.

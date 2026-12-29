@@ -1,4 +1,5 @@
 use crate::core::detector;
+use crate::core::locks::set_spin;
 #[cfg(feature = "logging-and-visualization")]
 use crate::core::logger;
 use crate::ffi::{DEADLOCK_CALLBACK, DEADLOCK_DETECTED, INITIALIZED, IS_LOGGING_ENABLED};
@@ -136,6 +137,24 @@ pub unsafe extern "C" fn deloxide_init(
         INITIALIZED.store(true, Ordering::SeqCst);
         0 // Success
     }
+}
+
+/// Try a lock a few more times before using the detector.
+///
+/// This can be faster when locks are held for a very short time. It is off by
+/// default and should be called before `deloxide_init`.
+///
+/// # Returns
+/// * `0` on success
+/// * `1` if already initialized
+#[unsafe(no_mangle)]
+pub extern "C" fn deloxide_enable_spin() -> c_int {
+    if INITIALIZED.load(Ordering::SeqCst) {
+        return 1; // Already initialized
+    }
+
+    set_spin(true);
+    0
 }
 
 /// Check if a deadlock has been detected.

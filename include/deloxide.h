@@ -295,6 +295,18 @@ typedef struct {
 int deloxide_init(const char* log_path, void (*callback)(const char* json_info));
 
 /**
+ * @brief Try a lock a few more times before using the detector.
+ *
+ * This can be faster when threads often want the same lock and hold it for a
+ * very short time. It can be slower when locks are held longer or when all CPU
+ * cores are busy. It is off by default and should be called before
+ * deloxide_init().
+ *
+ * @return 0 on success, 1 if already initialized
+ */
+int deloxide_enable_spin();
+
+/**
  * @brief Check if a deadlock has been detected.
  *
  * This function can be called to poll for deadlock status without using a callback.

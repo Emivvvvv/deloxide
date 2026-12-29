@@ -1,6 +1,6 @@
 use crate::ThreadId;
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// How many times a waiter looks for the owner before it blocks
 const OWNER_CHECKS: usize = 3;
@@ -9,6 +9,13 @@ const OWNER_CHECKS: usize = 3;
 const SPIN_ATTEMPTS: u32 = 10;
 /// The first attempts only pause the CPU, the others let another thread run
 const PAUSE_ATTEMPTS: u32 = 3;
+
+static SPIN_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Choose if blocking operations try again before they use the detector
+pub(crate) fn set_spin(enabled: bool) {
+    SPIN_ENABLED.store(enabled, Ordering::Relaxed);
+}
 
 pub(crate) struct ContentionState {
     slow_waiters: AtomicUsize,
@@ -40,7 +47,7 @@ impl ContentionState {
     }
 }
 
-/// Try to acquire a lock, wait a little if it is not free
+/// Try to acquire a lock, wait a little if it is not free and the spin is enabled
 ///
 /// Most locks are held for a short time. Trying again is much cheaper than
 /// registering a wait in the detector. Only blocking operations should use this.
@@ -49,7 +56,13 @@ impl ContentionState {
 /// * `try_acquire` - Function that tries to acquire the physical lock
 #[inline]
 pub(crate) fn try_with_spin<T>(try_acquire: impl Fn() -> Option<T>) -> Option<T> {
-    try_acquire().or_else(|| spin(try_acquire))
+    try_acquire().or_else(|| {
+        if SPIN_ENABLED.load(Ordering::Relaxed) {
+            spin(try_acquire)
+        } else {
+            None
+        }
+    })
 }
 
 #[cold]
@@ -222,7 +235,7 @@ mod tests {
         let attempts = std::cell::Cell::new(0);
         let acquire_at = |target| {
             attempts.set(0);
-            try_with_spin(|| {
+            spin(|| {
                 attempts.set(attempts.get() + 1);
                 (attempts.get() == target).then_some(())
             })
@@ -233,6 +246,18 @@ mod tests {
         assert!(acquire_at(5).is_some());
         assert_eq!(attempts.get(), 5);
         assert!(acquire_at(u32::MAX).is_none());
-        assert_eq!(attempts.get(), SPIN_ATTEMPTS + 1);
+        assert_eq!(attempts.get(), SPIN_ATTEMPTS);
+    }
+
+    #[test]
+    fn locks_are_tried_once_by_default() {
+        let attempts = std::cell::Cell::new(0);
+        let result: Option<()> = try_with_spin(|| {
+            attempts.set(attempts.get() + 1);
+            None
+        });
+
+        assert!(result.is_none());
+        assert_eq!(attempts.get(), 1);
     }
 }

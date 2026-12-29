@@ -41,6 +41,7 @@ uses these settings:
   `no_lock_order_checking`.
 - **Stress testing:** off, even if the feature is compiled. Choose random or component
   stress to turn it on.
+- **Spin:** off. See [Spinning before a wait](#spinning-before-a-wait).
 
 Turning a feature off in the code doesn't remove its whole cost. With `stress-test`
 compiled, blocking Mutex locks and RwLock writes don't use the fast path. With
@@ -88,6 +89,30 @@ build without these features.
 
 Methods of a feature don't exist without that feature. Put them behind `#[cfg(...)]` as
 above. A normal `if` is not enough, the program would not compile.
+
+## Spinning before a wait
+
+When a lock is taken, Deloxide normally goes to the detector right away. With
+[`with_spin`](https://docs.rs/deloxide/1.2.0/deloxide/struct.Deloxide.html#method.with_spin)
+a blocking operation first tries the lock a few more times, for a very short time. You
+don't need a Cargo feature for it:
+
+```rust,no_run
+# extern crate deloxide;
+use deloxide::Deloxide;
+
+Deloxide::new().with_spin().start().expect("start Deloxide");
+```
+
+- **It can help** when many threads want the same lock and hold it for a very short time,
+  for example to change a counter.
+- **It doesn't help** when your locks are usually free, or when they are held for a long
+  time.
+- **It can hurt** when other work already uses all CPU cores, or when you care about the
+  slowest waits more than the average.
+
+Deadlocks are found with and without it. Measure your own program with both and keep
+the faster one.
 
 ## Next steps
 

@@ -7,10 +7,11 @@ All notable user-visible changes are documented here.
 ### Added
 
 - `flush_logs` to write pending log entries before exiting the program.
+- `with_spin` (`deloxide_enable_spin` in C) to try a lock a few more times before
+  using the detector. It is off by default.
 
 ### Changed
 
-- Blocking lock operations spin for a short time before they use the detector.
 - RwLock reads don't use the global detector unless a thread waits for the lock.
 - With lock-order checking enabled, a blocked RwLock write can now produce both a
   `LockOrderViolation` and a `WaitForGraph` report.

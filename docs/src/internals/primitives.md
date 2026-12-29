@@ -96,8 +96,9 @@ The fast path has no memory fence, so an owner and a waiter that come at the sam
 miss each other. A waiter that sees no owner looks a few more times before it blocks. This
 keeps the fast path cheap.
 
-A blocking operation also tries the lock a few more times before it uses the detector. The
-number of tries is fixed. If it still doesn't get the lock, it registers its wait as usual.
+With [`with_spin`](../rust/features.md#spinning-before-a-wait), a blocking operation tries the
+lock a few more times before it uses the detector. The number of tries is fixed. If it still
+doesn't get the lock, it registers its wait as usual.
 
 Your own data is protected by the `parking_lot` lock, not by these atomics.
 

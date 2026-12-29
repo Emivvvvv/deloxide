@@ -58,6 +58,9 @@ callback, so copy it if you need it later, and don't free it. Keep the callback 
 | `-2` | The logger could not start |
 | `-3` | You passed a log path, but the library was built without `logging-and-visualization` |
 
+To turn on [the spin](rust/features.md#spinning-before-a-wait), call `deloxide_enable_spin`
+before `deloxide_init`. It returns `0`, or `1` if Deloxide is already initialized.
+
 ## Mutex
 
 ```c

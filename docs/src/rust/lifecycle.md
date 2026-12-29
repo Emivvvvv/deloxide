@@ -38,6 +38,7 @@ returns `Ok(())`, but it changes only some of the settings:
 | Log file | Nothing. The first log file stays and the new one is not opened. If there is no logger yet, because the first start used `no_logging()` or could not open its file, a later start can still add one. |
 | Lock-order graph | With checking enabled, it starts again with an empty graph. With checking disabled, an existing graph stays. |
 | Stress mode and its configuration | Always replaced, also by the defaults. |
+| Spin | Always replaced. Without `with_spin()` it is turned off. |
 
 The locks and waits that are already tracked stay as they are. If the log file can't be
 opened, `start` returns an error.

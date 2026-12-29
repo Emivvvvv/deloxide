@@ -46,6 +46,7 @@ inside the callback, see the [C guide](c-guide.md#initialization-and-callback).
 | Lock-order checking | On in Rust if the feature is compiled, always off in C |
 | Logging | On in Rust if the feature is compiled, writes to `deloxide.log`. In C you pass a path, or `NULL` for no log. |
 | Stress testing | Off |
+| Spin | Off. See [Spinning before a wait](rust/features.md#spinning-before-a-wait). |
 | Callback | Rust: panics on the callback thread. C: you can pass `NULL` for no callback. |
 
 The detector runs until the process exits. In C, destroy a lock only when no thread uses

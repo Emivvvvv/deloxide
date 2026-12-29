@@ -70,6 +70,9 @@ pub struct Deloxide {
     #[cfg(feature = "lock-order-graph")]
     check_lock_order: bool,
 
+    /// Try a lock a few more times before using the detector
+    spin: bool,
+
     /// Stress testing mode (only available with "stress-test" feature)
     #[cfg(feature = "stress-test")]
     stress_mode: StressMode,
@@ -92,6 +95,7 @@ impl Deloxide {
     /// - Logging is enabled (if feature is active) to "deloxide.log"
     /// - Callback is set to panic with deadlock information
     /// - Lock order checking is enabled (if feature is active)
+    /// - Spinning is disabled
     pub fn new() -> Self {
         Deloxide {
             #[cfg(feature = "logging-and-visualization")]
@@ -104,6 +108,7 @@ impl Deloxide {
             }),
             #[cfg(feature = "lock-order-graph")]
             check_lock_order: true,
+            spin: false,
             #[cfg(feature = "stress-test")]
             stress_mode: StressMode::None,
             #[cfg(feature = "stress-test")]
@@ -290,6 +295,33 @@ impl Deloxide {
         self
     }
 
+    /// Try a lock a few more times before using the detector
+    ///
+    /// When enabled, a blocking operation that finds the lock taken tries again for
+    /// a very short time. This is faster when threads often want the same lock and
+    /// hold it for a very short time. It can be slower when locks are held longer
+    /// or when all CPU cores are busy, so measure your own program with it.
+    ///
+    /// Deadlocks are found with and without it.
+    ///
+    /// # Returns
+    /// The builder for method chaining
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use deloxide::Deloxide;
+    ///
+    /// Deloxide::new()
+    ///     .with_spin()
+    ///     .start()
+    ///     .expect("Failed to initialize detector");
+    /// ```
+    pub fn with_spin(mut self) -> Self {
+        self.spin = true;
+        self
+    }
+
     /// Initialize the deloxide deadlock detector with the configured settings
     ///
     /// This finalizes the configuration and starts the deadlock detector.
@@ -348,6 +380,8 @@ impl Deloxide {
             #[cfg(feature = "stress-test")]
             stress_config: self.stress_config,
         };
+
+        locks::set_spin(self.spin);
 
         // Initialize the detector
         detector::init_detector(config);
