@@ -1,8 +1,8 @@
 use deloxide::{Deloxide, Mutex, RwLock, thread};
 use std::sync::{Arc, Barrier, mpsc};
-mod common;
-use common::DEADLOCK_TIMEOUT;
+use std::time::Duration;
 
+const DEADLOCK_TIMEOUT: Duration = Duration::from_secs(3);
 const THREADS: usize = 4;
 const STEPS: usize = 20_000;
 
